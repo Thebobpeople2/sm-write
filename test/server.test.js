@@ -153,6 +153,17 @@ test('a role can make people editors, for as long as they hold it', async () => 
   assert.equal((await owner('DELETE', `/shows/r1/members/${crewId}`)).status, 200);
 });
 
+test('the site admin can offer one show as the example', async () => {
+  await owner('POST', '/shows', { id: 'x1', title: 'Real Show' }); const put = (id, b) => owner('PUT', `/shows/x1/files/${id}`, new Uint8Array(b), { 'X-File-Type': 'text/plain' }); await put('fs', [65]); await put('fp', [66]);
+  const add = (seq, id, type, patch) => ({ seq, id, type, patch }); await owner('POST', '/shows/x1/sync', { clientId: 'X', since: 0, ops: [add(1, 'sc', 'script', { fileId: 'fs' }), add(2, 'q', 'cue', { number: '1' }), add(3, 'r', 'run', { notes: 'private' }), add(4, 'f', 'file', { name: 'p', fileId: 'fp' })] });
+  assert.equal((await viewer('GET', '/example')).body.title, null); assert.equal((await viewer('GET', '/example/records')).status, 404);
+  assert.equal((await editor('PUT', '/shows/x1/example', { on: true })).status, 404); await editor('POST', '/shows', { id: 'x2', title: 'Theirs' }); assert.equal((await editor('PUT', '/shows/x2/example', { on: true })).status, 403);
+  assert.equal((await owner('PUT', '/shows/x1/example', { on: true })).status, 200); assert.equal((await stranger('GET', '/example/records')).status, 401);
+  const e = (await viewer('GET', '/example/records')).body; assert.equal(e.title, 'Real Show'); assert.deepEqual(e.records.map((r) => r.type).filter((t) => t !== 'show').sort(), ['cue', 'script']); assert.deepEqual(e.files, ['fs']);
+  assert.equal((await viewer('GET', '/example/files/fs')).body.toString(), 'A'); assert.equal((await viewer('GET', '/example/files/fp')).status, 404); assert.equal((await viewer('GET', '/shows/x1/files/fs')).status, 404);
+  await owner('DELETE', '/shows/x1'); assert.equal((await viewer('GET', '/example')).body.title, null); await editor('DELETE', '/shows/x2');
+});
+
 test('chat reaches teammates only, and profiles stay inside the team', async () => {
   await owner('POST', '/shows', { id: 'c1', title: 'Chatty' });
   const { token } = (await owner('POST', '/shows/c1/invites', { role: 'viewer' })).body, pal = client();

@@ -1,4 +1,4 @@
-import { html, useState, useStore, Field, ask, toast } from './ui.js';
+import { html, useState, useEffect, useStore, Field, ask, toast } from './ui.js';
 import { api, saveFile, forgetShow } from './store.js';
 import { useFileUrl } from './stage.js';
 import { pickImage } from './image.js';
@@ -33,5 +33,17 @@ export function ShowSettings({ store, user, leave }) {
         <div class="row2">${f('opens', 'First performance', { type: 'date' })}${f('closes', 'Last performance', { type: 'date' })}</div></div></section>
     <section><h2>Backup</h2><p class="hint">One file with the script, cues, charts and scenes. It doesn't include the Files tab or chat. Restore it from the show list.</p>
       <div class="row"><button disabled=${busy} onClick=${async () => { setBusy(true); await backup(store).catch((e) => toast('The backup failed. ' + e.message)); setBusy(false); }}>Download backup</button></div></section>
+    ${user.isAdmin && owner && html`<${ExampleBox} store=${store} />`}
     <section><h2>${owner ? 'Delete this show' : 'Leave this show'}</h2>${owner ? html`<p class="hint">Removes it for everyone on the team.</p><div class="row"><button class="danger" onClick=${destroy}>Delete show</button></div>` : html`<p class="hint">Only an owner can delete a show.</p><div class="row"><button onClick=${quit}>Leave show</button></div>`}</section></div>`;
+}
+
+/** The site admin can offer one show as the example on everyone's show list. */
+function ExampleBox({ store }) {
+  const [on, setOn] = useState(null), [err, setErr] = useState('');
+  useEffect(() => { api('GET', '/example').then((r) => setOn(r.id === store.id)).catch((e) => setErr(e.status === 0 ? 'This needs a connection.' : e.message)); }, []);
+  async function set(v) {
+    if (v && !await ask({ title: 'Make this the example show?', body: 'Everyone with an account on this site can add their own copy, with the script, cues, scenes and charts. Files, chat, reports and people are not copied. Check that you may share the script with them.', action: 'Make it the example' })) return;
+    try { await store.sync(); await api('PUT', `/shows/${store.id}/example`, { on: v }); setOn(v); } catch (e) { toast(e.message); }
+  }
+  return html`<section><h2>Example show</h2><p class="hint">${err || (on ? 'This is the example on the show list. People get their own copy, so nothing they do changes this one.' : 'Offer this show as the example that anyone on this site can copy from the show list.')}</p>${on != null && html`<div class="row"><button onClick=${() => set(!on)}>${on ? 'Stop using it as the example' : 'Use as the example show'}</button></div>`}</section>`;
 }

@@ -54,6 +54,9 @@ create table if not exists member_roles (
   show_id text not null, user_id text not null, role_id text not null references show_roles(id) on delete cascade,
   primary key (show_id, user_id, role_id),
   foreign key (show_id, user_id) references members(show_id, user_id) on delete cascade);
+create table if not exists site_example (
+  only_one boolean primary key default true check (only_one),
+  show_id text not null references shows(id) on delete cascade);
 create table if not exists locks (
   show_id text not null references shows(id) on delete cascade,
   item_id text not null, password text not null, primary key (show_id, item_id));

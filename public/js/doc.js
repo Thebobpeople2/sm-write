@@ -1,6 +1,7 @@
 // Opens a script (PDF or text) and draws its pages onto canvases.
 import { getFile } from './store.js';
 import { paginate } from './logic.js';
+import { imagePdf } from './imagepdf.js';
 
 let pdfjs;
 async function lib() {
@@ -56,4 +57,35 @@ async function build(showId, script) {
   const ratios = [];
   for (let i = 1; i <= pdf.numPages; i++) { const v = (await pdf.getPage(i)).getViewport({ scale: 1 }); ratios.push(v.height / v.width); }
   return { count: pdf.numPages, ratios, draw: async (n, canvas, w) => drawPdfPage(await pdf.getPage(n), canvas, w) };
+}
+
+/** Every line of text on a PDF page, typed notes included, as shares of the page. */
+async function linesOf(page) {
+  const { Util } = await lib(), v = page.getViewport({ scale: 1 }), out = [];
+  const bits = (await page.getTextContent()).items.filter((i) => i.str?.trim()).map((i) => { const [, , c, d, x, y] = Util.transform(v.transform, i.transform); return { t: i.str, x, y, w: i.width, h: Math.hypot(c, d) || i.height }; });
+  for (const b of bits.sort((a, c) => a.y - c.y || a.x - c.x)) {
+    const l = out.findLast((o) => Math.abs(o.y - b.y) < b.h * 0.35 && b.x >= o.x + o.w - b.h * 0.5 && b.x - o.x - o.w < b.h * 1.2);
+    if (l) { l.t += (b.x - l.x - l.w > b.h * 0.12 && !/\s$/.test(l.t) ? ' ' : '') + b.t; l.w = b.x + b.w - l.x; l.h = Math.max(l.h, b.h); } else out.push({ ...b });
+  }
+  for (const a of await page.getAnnotations()) {
+    if (a.subtype !== 'FreeText' || a.hidden) continue;
+    const rows = String(a.contentsObj?.str || a.textContent?.join('\n') || '').split(/\r\n?|\n/).filter((r) => r.trim()), [p, q] = [v.convertToViewportPoint(a.rect[0], a.rect[1]), v.convertToViewportPoint(a.rect[2], a.rect[3])];
+    const x = Math.min(p[0], q[0]), y = Math.min(p[1], q[1]), h = Math.abs(p[1] - q[1]) / (rows.length || 1);
+    rows.forEach((t, i) => out.push({ t, x, y: y + h * (i + 1), w: Math.abs(p[0] - q[0]), h }));
+  }
+  return out.map((l) => ({ t: l.t, x: l.x / v.width, y: Math.min(1, l.y / v.height), w: l.w / v.width, h: l.h / v.height }));
+}
+export async function pdfLines(pdf) { const all = []; for (let i = 1; i <= pdf.numPages; i++) all.push(await linesOf(await pdf.getPage(i))); return all; }
+
+/** Redraw a very large PDF as page images, so it can be stored and opened on phones. */
+export async function shrinkPdf(pdf, onPage) {
+  const out = [], c = document.createElement('canvas');
+  for (let n = 1; n <= pdf.numPages; n++) {
+    onPage?.(n, pdf.numPages);
+    const page = await pdf.getPage(n), v = page.getViewport({ scale: 1 }); await drawPdfPage(page, c, 1500);
+    const jpeg = new Uint8Array(await (await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.8))).arrayBuffer());
+    out.push({ jpeg, px: c.width, py: c.height, w: v.width, h: v.height }); page.cleanup();
+  }
+  c.width = c.height = 0;
+  return imagePdf(out);
 }

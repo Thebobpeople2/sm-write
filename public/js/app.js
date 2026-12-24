@@ -3,7 +3,7 @@ import { api, openLocal, wipeLocal, localShows, showCards, refreshShowList, crea
 import { Charts } from './charts.js';
 import { Script } from './script.js';
 import { Call } from './call.js';
-import { Team, ROLE, restore } from './team.js';
+import { Team, ROLE, restore, copyExample } from './team.js';
 import { Drive, PublicFiles } from './drive.js';
 import { ShowSettings, Poster, runDates } from './settings.js';
 import { Avatar, ProfilePage, applyColor } from './profile.js';
@@ -43,7 +43,8 @@ const Me = ({ user }) => html`<a class="me" href="#/me" aria-label="Your profile
 const TopBar = ({ user }) => html`<header class="bar"><a class="home-link" href="#/"><img src="/icon.svg" alt="" width="26" height="26" /><b>Prompt Corner</b></a><span class="grow"></span><${ChatLink} /><${Me} user=${user} /></header>`;
 
 function Home({ user, signedOut, signIn }) {
-  const [shows, setShows] = useState(null), [offline, setOffline] = useState(false), [making, setMaking] = useState(false), [title, setTitle] = useState('');
+  const [shows, setShows] = useState(null), [offline, setOffline] = useState(false), [making, setMaking] = useState(false), [title, setTitle] = useState(''), [example, setExample] = useState(null), [copying, setCopying] = useState(false);
+  useEffect(() => { if (!signedOut) api('GET', '/example').then((r) => setExample(r.title)).catch(() => {}); }, [signedOut]);
   const load = async () => setShows((await showCards()).sort((a, b) => (a.sort ?? -1) - (b.sort ?? -1)));
   useEffect(() => {
     let live = true;
@@ -61,13 +62,14 @@ function Home({ user, signedOut, signIn }) {
   const depts = () => DEFAULT_DEPTS.map((d, i) => ({ id: uid(), type: 'dept', patch: { ...d, order: i + 1 } }));
   async function create(e) { e.preventDefault(); if (!title.trim()) return; const s = await createShow(title.trim(), depts); s.sync(); go(`/show/${s.id}/script`); }
   async function sample() { const d = depts(), s = await createShow('The Last Ferry (example)', () => d); s.mutate(await sampleOps(s.id, d.map((x) => ({ id: x.id, code: x.patch.code }))), { undo: false }); await s.flush(); s.sync(); go(`/show/${s.id}/script`); }
+  async function openExample() { setCopying(true); try { const s = await copyExample(); s.sync(); go(`/show/${s.id}/script`); } catch (e) { toast(e.message); setCopying(false); } }
   async function bring() { const f = await pickFile('.promptcorner,application/json'); if (!f) return; try { const s = await restore(f); s.sync(); go(`/show/${s.id}/script`); } catch (e) { toast(e.message); } }
   return html`<div class="home"><${TopBar} user=${user} />
     ${signedOut && html`<div class="banner">You've been signed out. Your work is still on this device. <button onClick=${signIn}>Sign in to sync</button></div>`}
     <main><div class="home-head"><h1>Shows</h1><button onClick=${bring}>Restore a backup</button><button class="primary" onClick=${() => setMaking(true)}>New show</button></div>
     ${offline && html`<p class="hint">You're offline. These shows are stored on this device and will sync when you reconnect.</p>`}
-    ${shows && (shows.length ? html`<ul class="shows">${shows.map((s) => html`<li key=${s.id}><a href=${`#/show/${s.id}/script`}><${Poster} showId=${s.id} show=${s.show} /><div class="info"><b>${s.show.title}</b>${s.show.theatre && html`<span>${s.show.theatre}</span>`}${s.show.director && html`<span>Directed by ${s.show.director}</span>`}${runDates(s.show) && html`<span>${runDates(s.show)}</span>`}</div></a><footer><small>${ROLE[s.role]}</small><a class="settings-link" href=${`#/show/${s.id}/settings`} aria-label=${`Settings for ${s.show.title}`}>Settings</a></footer></li>`)}</ul>` : html`<div class="empty"><h2>Start your first show</h2><p>Or open the example: a two-page scene with cues and charts already in place.</p><div class="row"><button class="primary" onClick=${() => setMaking(true)}>New show</button><button onClick=${sample}>Open the example</button></div></div>`)}
-    ${shows?.length > 0 && html`<button class="ghost" onClick=${sample}>Add the example show</button>`}</main>
+    ${shows && (shows.length ? html`<ul class="shows">${shows.map((s) => html`<li key=${s.id}><a href=${`#/show/${s.id}/script`}><${Poster} showId=${s.id} show=${s.show} /><div class="info"><b>${s.show.title}</b>${s.show.theatre && html`<span>${s.show.theatre}</span>`}${s.show.director && html`<span>Directed by ${s.show.director}</span>`}${runDates(s.show) && html`<span>${runDates(s.show)}</span>`}</div></a><footer><small>${ROLE[s.role]}</small><a class="settings-link" href=${`#/show/${s.id}/settings`} aria-label=${`Settings for ${s.show.title}`}>Settings</a></footer></li>`)}</ul>` : html`<div class="empty"><h2>Start your first show</h2><p>Or open the example, with cues and charts already in place.</p><div class="row"><button class="primary" onClick=${() => setMaking(true)}>New show</button>${example && html`<button disabled=${copying} onClick=${openExample}>${copying ? 'Copying…' : `Open ${example}`}</button>`}<button onClick=${sample}>Open the example</button></div></div>`)}
+    ${shows?.length > 0 && html`<div class="row">${example && html`<button class="ghost" disabled=${copying} onClick=${openExample}>${copying ? 'Copying…' : `Add the example: ${example}`}</button>`}<button class="ghost" onClick=${sample}>Add the ${example ? 'short ' : ''}example show</button></div>`}</main>
     ${making && html`<${Modal} title="New show" onClose=${() => setMaking(false)}><form onSubmit=${create}><label class="field"><span>Title</span><input autofocus required maxlength="120" value=${title} onInput=${(e) => setTitle(e.target.value)} /></label><footer><button class="primary">Create show</button></footer></form><//>`}</div>`;
 }
 

@@ -324,6 +324,27 @@ export function createApp(db) {
     res.json({ ok: true });
   });
 
+  /* ----- the example show: one the site admin picked, which anyone signed in can copy ----- */
+  const example = async () => (await db.q('select s.id, s.title from site_example e join shows s on s.id=e.show_id'))[0];
+  const EXAMPLE_TYPES = ['show', 'script', 'dept', 'cue', 'mark', 'scene', 'chart', 'piece', 'performer'];
+  const exampleRecords = (id) => db.q('select id, type, data from records where show_id=$1 and not deleted and type = any($2::text[])', [id, EXAMPLE_TYPES]);
+  const exampleFiles = (recs) => new Set(recs.flatMap((r) => (r.type === 'script' ? [r.data.fileId] : r.type === 'show' ? [r.data.planFile, r.data.poster] : [])).filter(Boolean));
+  api.get('/example', auth, async (req, res) => { const e = await example(); res.json({ title: e?.title || null, id: req.user.is_admin ? e?.id : undefined }); });
+  api.get('/example/records', auth, async (req, res) => {
+    const e = await example(); need(e, 404, 'There is no example show.');
+    const records = await exampleRecords(e.id); res.json({ title: e.title, records, files: [...exampleFiles(records)] });
+  });
+  api.get('/example/files/:fid', auth, async (req, res) => {
+    const e = await example(); need(e && exampleFiles(await exampleRecords(e.id)).has(req.params.fid), 404, 'File not found.');
+    await sendFile(req, res, e.id, req.params.fid, 'file', false);
+  });
+  api.put('/shows/:id/example', member('owner'), async (req, res) => {
+    need(req.user.is_admin, 403, 'Only the site admin can choose the example show.');
+    if (req.body?.on) await db.q('insert into site_example (show_id) values ($1) on conflict (only_one) do update set show_id=excluded.show_id', [req.params.id]);
+    else await db.q('delete from site_example where show_id=$1', [req.params.id]);
+    res.json({ ok: true });
+  });
+
   api.get('/shows/:id/members', member('viewer'), async (req, res) => {
     const id = req.params.id, held = await db.q('select user_id, role_id from member_roles where show_id=$1', [id]);
     const members = await db.q(`select u.id, u.name, u.email, u.profile, m.role, ${ACCESS} access from members m join users u on u.id=m.user_id where m.show_id=$1 order by u.name`, [id]);

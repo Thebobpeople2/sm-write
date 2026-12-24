@@ -56,9 +56,18 @@ export async function backup(store) {
 export async function restore(file) {
   let b; try { b = JSON.parse(await file.text()); } catch { /* handled below */ }
   if (b?.app !== 'prompt-corner' || !Array.isArray(b.records) || !Array.isArray(b.files)) throw new Error("That isn't a Prompt Corner backup.");
-  const showRec = b.records.find((r) => r.type === 'show')?.data || {}, store = await createShow((showRec.title || 'Restored show') + ' (restored)'), ids = new Map();
-  for (const f of b.files) ids.set(f.id, await saveFile(store.id, new Blob([Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0))]), f.type));
-  store.mutate(b.records.map((r) => {
+  return copyShow(b.records, ' (restored)', b.files.map((f) => [f.id, async () => new Blob([Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0))], { type: f.type })]));
+}
+/** A copy of the example show the site admin chose, as this person's own. */
+export async function copyExample() {
+  const e = await api('GET', '/example/records');
+  return copyShow(e.records, ' (example)', e.files.map((id) => [id, () => api('GET', '/example/files/' + id, null, { raw: true })]));
+}
+async function copyShow(records, suffix, files) {
+  const got = []; for (const [id, load] of files) got.push([id, await load()]); // everything first, so a failure leaves no half-made show
+  const title = (records.find((r) => r.type === 'show')?.data.title || 'Show').replace(suffix, ''), store = await createShow(title + suffix), ids = new Map();
+  for (const [id, blob] of got) ids.set(id, await saveFile(store.id, blob, blob.type));
+  store.mutate(records.map((r) => {
     if (r.type === 'show') { const { title, ...rest } = r.data; return { id: store.id, type: 'show', patch: { ...rest, planFile: ids.get(rest.planFile) || null, poster: ids.get(rest.poster) || null } }; }
     return { id: r.id, type: r.type, patch: r.type === 'script' ? { ...r.data, fileId: ids.get(r.data.fileId) } : r.data };
   }), { undo: false });

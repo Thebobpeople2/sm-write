@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as L from '../public/js/logic.js';
+import { readCues } from '../public/js/readcues.js';
 
 const cue = (id, page, y, x = {}) => ({ id, page, y, kind: 'cue', dept: 'lx', ...x });
 
@@ -80,4 +81,18 @@ test('scenes step in order, and their lengths leave out breaks', () => {
   assert.equal(L.nextStep([steps[0], steps[2]], { id: 'b', kind: 'scene', i: 1 }), 1);
   const len = L.sceneLengths([{ key: 'x', at: 0, kind: 'scene' }, { key: 'b', at: 60, kind: 'event', event: 'break' }, { key: 'r', at: 90, kind: 'event', event: 'resume' }, { key: 'y', at: 100, kind: 'scene' }], 150);
   assert.deepEqual([...len], [['x', 70], ['y', 50]]);
+});
+test('cues grouped by hand are called together, whatever their layer or place', () => {
+  const ids = (s) => s.map((x) => x.cues.map((c) => c.id).join('+')), cs = [cue('a', 1, 0.1, { group: 'g' }), cue('b', 1, 0.3), cue('c', 1, 0.5, { group: 'g', dept: 'snd' }), cue('d', 1, 0.7, { joined: true }), cue('s', 2, 0.1, { kind: 'standby', group: 'g' })];
+  assert.deepEqual(ids(L.buildSteps(cs)), ['a+c+d', 'b', 's']);
+  assert.deepEqual(ids(L.buildSteps(cs.filter((c) => c.id !== 'a'))), ['b', 'c+d', 's']); // losing the first keeps the rest together
+  assert.equal(L.nextStep(L.buildSteps(cs), { ...cs[2], i: 0 }), 1);
+  assert.deepEqual(L.textColors([{ color: '#9B00F0' }, { color: '#c9372c' }]).slice(0, 3), ['#1f2529', '#9b00f0', '#c9372c']);
+});
+test('cues typed on a script are read, with wrapped labels and scenes', () => {
+  const at = (...rows) => rows.map((t, i) => (Array.isArray(t) ? { t: t[0], x: 0.03, y: 0.05 + i * 0.05 - 0.03, w: 0.2, h: 0.014 } : { t, x: 0.03, y: 0.05 + i * 0.05, w: 0.2, h: 0.014 }));
+  const r = readCues([at('A cover'), at('LxQ 5 ↑', 'Stby Mics 8, 9, 12 &', ['13 ↑'], 'LxQ33 = House Down', 'The Mic is on the sq table.'), at('SQ Phone', 'Mics 8 & 12 ↓', ['& 3, 4 ↑'], 'Scene Change', '1. LxQ 10 ↓'), at('Fairy Lx↓', 'Scene Change', 'INTERMISSION', 'LxQ 32 = House Half', 'Lx Up ↑'), at('Stby 11 ↓'), at('An advert')]);
+  assert.deepEqual(r.cues.map((c) => [c.page, c.kind, c.code, c.number, c.text]), [[2, 'cue', 'LxQ', '5 ↑', ''], [2, 'standby', 'Mics', 'Mics 8, 9, 12 & 13 ↑', ''], [2, 'cue', 'LxQ', '33', 'House Down'], [3, 'cue', 'SQ', 'Phone', ''], [3, 'cue', 'Mics', 'Mics 8 & 12 ↓ & 3, 4 ↑', ''], [4, 'cue', '', 'Fairy Lx ↓', ''], [4, 'cue', 'LxQ', '32', 'House Half'], [4, 'cue', 'LxQ', 'Lx Up ↑', ''], [5, 'standby', 'Mics', '11 ↓', '']]);
+  assert.equal(r.first, 2); assert.deepEqual(r.scenes, [{ page: 2, endPage: 3 }, { page: 4, endPage: 4 }, { page: 4, before: 7, endPage: 5 }]);
+  assert.deepEqual(readCues([at('MARGUERITE', 'House lights were low.', 'Spot the dog!')]).cues, []);
 });

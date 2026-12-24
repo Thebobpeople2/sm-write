@@ -49,7 +49,7 @@ export function settle(cues, depts, mg, ratio) {
   return cues.map((c) => out.get(c.id));
 }
 
-export function Overlay({ placed, marks, depts, W, h, mg, activeIds, doneIds, selected, grab, onPick, draft }) {
+export function Overlay({ placed, marks, depts, W, h, mg, activeIds, doneIds, selected, picked, grab, onPick, draft }) {
   const X = (x) => (mg.l + x) * W, Y = (y) => y * h, on = (rec, mode) => (grab ? (e) => grab(e, rec, mode) : undefined);
   const sizer = (rec, x, y) => grab && selected === rec.id && html`<rect class="sizer" x=${x - 5} y=${y - 5} width="10" height="10" onPointerDown=${on(rec, 'size')} />`;
   const rowsOf = (rows, x, y, fs) => rows.map((r, i) => html`<tspan x=${x} y=${y + (i + 0.95) * TEXT_LINE * fs - fs * 0.12}>${r || '\u00a0'}</tspan>`);
@@ -61,13 +61,15 @@ export function Overlay({ placed, marks, depts, W, h, mg, activeIds, doneIds, se
       // A short rule under the text, then a straight line to the near corner of the marker.
       const end = leftSide ? mx : mx + mw, rule = leftSide ? x + Math.max(w, Math.min(0.14 * W, end - x)) : x;
       const path = leftSide ? `M${x} ${y} H${rule} L${end} ${my}` : `M${x + w} ${y} H${x} L${end} ${my}`;
-      const cls = `lead${selected === c.id ? ' sel' : ''}${activeIds?.has(c.id) ? ' active' : ''}${doneIds?.has(c.id) ? ' done' : ''}`;
+      const cls = `lead${selected === c.id ? ' sel' : ''}${activeIds?.has(c.id) ? ' active' : ''}${doneIds?.has(c.id) ? ' done' : ''}${picked?.has(c.id) ? ' picked' : ''}`;
+      // These words are already part of the script page, so only a place to click is laid over them.
+      if (c.printed) return html`<g key=${c.id} class=${cls + ' printed'} stroke=${col}><g class="label" data-cue=${c.id} onPointerDown=${on(c, 'printed')} onClick=${(e) => onPick?.(c, e)}><title>${cueLabel(c, depts)}</title><rect class="label-hit" x=${mx - 4} y=${my - mh - 2} width=${mw + 8} height=${mh + 6} /></g></g>`;
       return html`<g key=${c.id} class=${cls} stroke=${col}>
         <path d=${path} />
         ${box ? html`<rect data-marker=${c.id} class="grip" x=${mx} y=${my - mh} width=${mw} height=${mh} onPointerDown=${on(c, 'move')} />`
         : html`<path d=${`M${mx} ${my} V${my - mh}`} /><rect data-marker=${c.id} class="grip clear" x=${mx - 9} y=${my - mh - 3} width="18" height=${mh + 6} onPointerDown=${on(c, 'move')} />`}
         ${box && sizer(c, mx + mw, my)}
-        <g class="label" data-cue=${c.id} onPointerDown=${on(c, 'label')} onClick=${() => onPick?.(c)}>
+        <g class="label" data-cue=${c.id} onPointerDown=${on(c, 'label')} onClick=${(e) => onPick?.(c, e)}>
           <rect class="label-hit" x=${x - 3} y=${y - th * h - 1} width=${w + 6} height=${th * h + 2} />
           <text fill=${col} font-size=${fs * W}>${rowsOf(rows, x, y - th * h, fs * W)}</text></g></g>`;
     })}

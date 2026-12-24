@@ -1,6 +1,6 @@
 // Typing on the script page, with colour and size for whatever part of the text is selected.
 import { html, useState, useRef, useLayoutEffect } from './ui.js';
-import { COLORS, gather, restyle, textLines } from './logic.js';
+import { gather, restyle, textLines } from './logic.js';
 
 /** Read the box back as plain text and styles. Browsers put line breaks in as \n, <br> or <div>. */
 function read(root) {
@@ -30,7 +30,7 @@ function select(root, s, e) {
   const r = document.createRange(); r.setStart(...find(s)); r.setEnd(...find(e)); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
 }
 
-export function RichText({ mark, left, top, scale, pageWidth, onDone }) {
+export function RichText({ mark, left, top, scale, pageWidth, colors, onDone }) {
   const ref = useRef(), last = useRef(null), done = useRef(false), cb = useRef(); cb.current = onDone;
   const base = mark.size || 14, [now, setNow] = useState({ size: base, color: mark.color, part: false });
   const end = (save) => {
@@ -59,8 +59,8 @@ export function RichText({ mark, left, top, scale, pageWidth, onDone }) {
   }
   const grow = (d) => style((x) => { const n = x.size || base; return { size: Math.min(300, Math.max(4, n + d * (n + (d < 0 ? -1 : 0) >= 24 ? 4 : 1))) }; });
   const hold = (e) => { e.preventDefault(); e.stopPropagation(); }, tall = textLines(mark).reduce((n, l) => n + l.max * 1.25, 0) * scale;
-  return html`<div class="rich-bar" role="toolbar" aria-label="Style the selected text" style=${{ left: Math.max(4, Math.min(left, pageWidth - 408)) + 'px', top: (top > 56 ? top - 52 : top + tall + 12) + 'px' }} onPointerDown=${hold} onMouseDown=${hold} onDblClick=${hold}>
-      <div class="swatches">${['#1f2529', ...COLORS].map((c) => html`<button type="button" aria-label=${'Text colour ' + c} aria-pressed=${c === now.color} style=${{ background: c }} onClick=${() => style(() => ({ color: c }))}></button>`)}</div>
+  return html`<div class="rich-bar" role="toolbar" aria-label="Style the selected text" style=${{ left: Math.max(4, Math.min(left, pageWidth - 408)) + 'px', top: (top > 84 ? top - 8 : top + tall + 12) + 'px', transform: top > 84 ? 'translateY(-100%)' : 'none' }} onPointerDown=${hold} onMouseDown=${hold} onDblClick=${hold}>
+      <div class="swatches">${colors.map((c) => html`<button type="button" aria-label=${'Text colour ' + c} aria-pressed=${c === now.color?.toLowerCase()} style=${{ background: c }} onClick=${() => style(() => ({ color: c }))}></button>`)}</div>
       <button type="button" aria-label="Smaller text" onClick=${() => grow(-1)}>A−</button><b>${now.size}</b><button type="button" aria-label="Larger text" onClick=${() => grow(1)}>A+</button><button type="button" onClick=${() => end(true)}>Done</button>
       <small>${now.part ? 'Changes the selected words' : 'Changes all of it. Select words to change only those.'}</small></div>
     <div ref=${ref} class="inline-words rich" role="textbox" aria-multiline="true" aria-label="Words on the script" spellcheck="false" style=${{ left: left + 'px', top: top + 'px', fontSize: base * scale + 'px', color: mark.color }}

@@ -4,6 +4,7 @@ import { Stage, useFileUrl } from './stage.js';
 import { Page, useDoc, usePageWidth, deptMap } from './script.js';
 import { cueColor, margins, pageTotal } from './overlay.js';
 import { run as print } from './print.js';
+import { Scenes } from './scenes.js';
 import { uid, pageRef, pageRange, byOrder, between, buildSteps, scriptOrder, sceneLengths, deleteCueOps, nextStep, cueLabel, clock, csv } from './logic.js';
 
 const entries = (run) => Object.keys(run).filter((k) => k.startsWith('t:') && run[k]).map((k) => ({ key: k, at: Number(k.slice(2)), ...run[k] })).sort((a, b) => a.at - b.at);
@@ -87,7 +88,7 @@ export function Call({ store, user }) {
     return html`<div class="call-idle"><section><h2>Call the show</h2>
       <p>${steps.length ? `${steps.length} calls, with cues and scenes together in script order. Nothing starts until you press START on the next screen.` : 'Place cues on the script, or add scenes below. You can call with either or both.'}</p>
       ${store.canEdit ? html`<button class="primary big" disabled=${!steps.length} onClick=${() => { setReady(true); scrollTo(0, 0); }}>Start show</button>` : html`<p class="hint">When someone starts calling, you can follow along here.</p>`}</section>
-      ${steps.length > 0 && html`<section><h3>Calls</h3>${store.canEdit && html`<p class="hint">Cues marked on the same words are called together. Use Group and Split to change that, and the arrows to set where a scene begins.</p>`}<${StepList} steps=${steps} depts=${depts} first=${first} store=${store.canEdit && store} onOpen=${setDetail} /></section>`}
+      ${steps.length > 0 && html`<section><h3>Calls</h3>${store.canEdit && html`<p class="hint">To call cues together, hold Shift and click them on the Script page. The arrows set where a scene begins.</p>`}<${StepList} steps=${steps} depts=${depts} first=${first} store=${store.canEdit && store} onOpen=${setDetail} /></section>`}
       <${Scenes} store=${store} scenes=${scenes} script=${script} count=${doc?.count} />
       ${runs.length > 0 && html`<section><h3>Past runs</h3><ul class="runs">${runs.map((x) => html`<li key=${x.id}><button onClick=${() => setReport(x.id)}><b>${day(x.startedAt)}</b><span>Called by ${x.by}</span><em>${clock(x.endedAt - x.startedAt)}</em></button>${store.canEdit && html`<button class="ghost del" aria-label=${`Delete the run from ${day(x.startedAt)}`} onClick=${() => deleteRun(store, x)}>✕</button>`}</li>`)}</ul></section>`}${popups}</div>`;
   }
@@ -110,14 +111,13 @@ export function Call({ store, user }) {
     </aside>${popups}</div>`;
 }
 
-/** With `store`, an editor can also group calls and move scenes. */
+/** With `store`, an editor can also move scenes. */
 function StepList({ steps, depts, pos = -1, times, first, onOpen, listRef, store, ...p }) {
-  const group = (s) => store.mutate([{ id: s.cues[0].id, type: 'cue', patch: { joined: true } }]), split = (s) => store.mutate(s.cues.slice(1).map((c) => ({ id: c.id, type: 'cue', patch: { joined: false } })));
   const cueAfter = (i) => steps.slice(i).find((s) => s.kind !== 'scene')?.cues[0].id || 'end', shift = (s, before) => store.mutate([{ id: s.cues[0].id, type: 'scene', patch: { before } }]);
   const tools = (s, i) => {
     const up = steps[i - 1], down = steps[i + 1], name = stepLabel(s, depts);
     if (s.kind === 'scene') return html`<button class="ghost" aria-label=${`Start ${name} earlier`} disabled=${!up || up.kind === 'scene'} onClick=${() => shift(s, up.cues[0].id)}>↑</button><button class="ghost" aria-label=${`Start ${name} later`} disabled=${!down || down.kind === 'scene'} onClick=${() => shift(s, cueAfter(i + 2))}>↓</button>`;
-    return html`${s.cues.length > 1 && html`<button class="ghost" aria-label=${`Split ${name}`} onClick=${() => split(s)}>Split</button>`}${up?.kind === s.kind && html`<button class="ghost" aria-label=${`Group ${name} with the call above`} title="Call it together with the one above" onClick=${() => group(s)}>Group ↑</button>`}`;
+    return null;
   };
   return html`<ol class=${p.class || 'upcoming still'} ref=${listRef}>${steps.map((s, i) => html`<li key=${s.cues[0].id} class=${`${s.kind}${i === pos ? ' now' : ''}${i < pos ? ' past' : ''}`}><button class="call-item" title="See details" onClick=${() => onOpen(s.cues[0].id)}><i style=${{ background: s.kind === 'scene' ? 'var(--focus)' : cueColor(s.cues[0], depts) }}></i><b>${stepLabel(s, depts)}</b><span>${s.kind === 'scene' ? pageRange(s.cues[0].goto, s.cues[0].to, first) : s.cues.map((c) => c.text).filter(Boolean).join(' / ')}</span>${times && i < pos && times.has(s.cues[0].id) && html`<em>${time(times.get(s.cues[0].id))}</em>`}</button>${store && tools(s, i)}</li>`)}</ol>`;
 }
@@ -143,26 +143,6 @@ function StepDetails({ store, step, depts, cues, scenes, hasScript, first, onNex
       ${line('Type', { cue: 'Cue', standby: 'Standby', scene: 'Scene' }[c.kind])}${!scene && line('Layer', depts.get(c.dept)?.name)}${hasScript && line('Page', s?.page && (scene ? pageRange(s.page, s.endPage, first) : pageRef(s.page, first)))}${!scene && line('Description', c.text)}${chart && line('Stage chart', chart.name)}</dl>
       ${store.canEdit && html`<div class="row"><button class="danger-text" onClick=${() => remove(c)}>Delete ${step.cues.length > 1 ? cueLabel(c, depts) : scene ? 'scene' : 'cue'}</button></div>`}</section>`; })}
     ${onNext && html`<footer><button class="primary" onClick=${onNext}>Make this the next call</button></footer>`}<//>`;
-}
-
-function Scenes({ store, scenes, script, count }) {
-  const blank = { name: '', from: '', to: '' }, [f, setF] = useState(blank), nameBox = useRef(), first = script?.firstPage || 1, top = count ? count - first + 1 : undefined;
-  const edit = store.canEdit, save = (id, patch) => store.mutate([{ id, type: 'scene', patch }]);
-  const fromCharts = [...new Set(store.list('chart').slice().sort(byOrder).map((c) => (c.scene || '').trim()).filter(Boolean))];
-  // People type the script's own page numbers. They are kept as PDF pages, like everything else.
-  const page = (v) => { const n = Math.round(Number(v)); return v === '' || !Number.isFinite(n) ? null : Math.min(count || Infinity, Math.max(1, n + first - 1)); }, shown = (p) => (p ? p - first + 1 : '');
-  const range = (a, b) => (a && b && b < a ? [b, a] : [a || b, a && b !== a ? b : null]);
-  const setRange = (s, a, b) => { const [page, endPage] = range(a, b); save(s.id, { page, endPage, before: null }); };
-  function add(list) { const base = scenes.at(-1)?.order || 0; store.mutate(list.map((x, i) => ({ id: uid(), type: 'scene', patch: { ...x, order: base + i + 1 } }))); }
-  function submit(e) { e.preventDefault(); if (!f.name.trim()) return; const [p, q] = range(page(f.from), page(f.to)); add([{ name: f.name.trim(), page: p, endPage: q }]); setF(blank); nameBox.current.focus(); }
-  const move = (i, d) => { const a = scenes[i + d], b = scenes[i + 2 * d]; save(scenes[i].id, { order: d < 0 ? between(b?.order, a.order) : between(a.order, b?.order) }); };
-  const num = (k, label) => html`<input type="number" aria-label=${label} placeholder=${k === 'from' ? 'From' : 'To'} min=${2 - first} max=${top} value=${f[k]} onInput=${(e) => setF({ ...f, [k]: e.target.value })} />`;
-  return html`<section><h3>Scenes</h3>${edit ? html`${script && html`<p class="hint">Give each scene the pages it covers${top ? `, from 1 to ${top}` : ''}. The script turns to them as you call.</p>`}<ul class="scenes">${scenes.map((s, i) => html`<li key=${s.id}><${Field} label="Scene name" maxlength="120" value=${s.name} onSave=${(v) => v.trim() && save(s.id, { name: v.trim() })} />
-      ${script && html`<${Field} label=${`${s.name}: from page`} type="number" min=${2 - first} max=${top} placeholder="From" value=${shown(s.page)} onSave=${(v) => setRange(s, page(v), s.endPage)} /><span class="dash">–</span><${Field} label=${`${s.name}: to page`} type="number" min=${2 - first} max=${top} placeholder="To" value=${shown(s.endPage || s.page)} onSave=${(v) => setRange(s, s.page, page(v))} />`}
-      <span class="acts"><button class="ghost" aria-label=${`Move ${s.name} up`} disabled=${!i} onClick=${() => move(i, -1)}>↑</button><button class="ghost" aria-label=${`Move ${s.name} down`} disabled=${i === scenes.length - 1} onClick=${() => move(i, 1)}>↓</button><button class="ghost" aria-label=${`Delete ${s.name}`} onClick=${() => { store.mutate([{ id: s.id, type: 'scene', deleted: true }]); toast(`${s.name} deleted. Undo brings it back.`); }}>✕</button></span></li>`)}</ul>
-    <form class="add scene-add" onSubmit=${submit}><input ref=${nameBox} aria-label="New scene name" placeholder="Add a scene" maxlength="120" value=${f.name} onInput=${(e) => setF({ ...f, name: e.target.value })} />${script && html`${num('from', 'New scene from page')}<span class="dash">–</span>${num('to', 'New scene to page')}`}<button disabled=${!f.name.trim()}>Add</button></form>
-    ${!scenes.length && fromCharts.length > 0 && html`<div class="row"><button onClick=${() => add(fromCharts.map((name) => ({ name })))}>Use the ${fromCharts.length} scenes named on your charts</button></div>`}`
-  : scenes.length ? html`<ul class="scenes plain">${scenes.map((s) => html`<li key=${s.id}><b>${s.name}</b><span>${pageRange(s.page, s.endPage, first)}</span></li>`)}</ul>` : html`<p class="hint">No scenes yet.</p>`}</section>`;
 }
 
 async function deleteRun(store, r) {

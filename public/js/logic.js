@@ -12,6 +12,8 @@ export const DEFAULT_DEPTS = [
   { code: 'Props', name: 'Props', color: '#c02d7a' }, { code: 'Rigging', name: 'Rigging', color: '#0f7f86' },
   { code: '', name: 'Other', color: '#00a800' }, { code: 'Mics', name: 'Mics', color: '#1414d2' },
 ];
+/** Colours to offer for text: black, then the show's own layers, then the rest. */
+export const textColors = (depts) => [...new Set(['#1f2529', ...depts.map((d) => d.color).filter(Boolean), ...COLORS].map((c) => c.toLowerCase()))];
 export const COLORS = ['#c9372c', '#d9730d', '#b7791f', '#3f8f3a', '#0f7f86', '#2563c9', '#7a45c4', '#c02d7a', '#5b6770'];
 
 export function initials(name) {
@@ -36,7 +38,7 @@ export function suggestNumber(cues, deptId, at) {
 export function cueLabel(cue, depts) {
   if (cue.kind === 'note') return 'Blocking';
   if (cue.kind === 'scene') return cue.name;
-  const d = depts.get(cue.dept), words = [d ? d.code : '?', cue.number].filter(Boolean).join(' ') || d?.name || 'Cue';
+  const d = depts.get(cue.dept), words = [cue.plain ? '' : d ? d.code : '?', cue.number].filter(Boolean).join(' ') || d?.name || 'Cue';
   return cue.kind === 'standby' ? `Stby ${words}` : words;
 }
 
@@ -58,7 +60,7 @@ export function placeCues(cues) {
   }
   const isBox = (c) => c.shape === 'box' && c.w > 0;
   const same = (a, b) => {
-    if (a.x == null || b.x == null || isBox(a) !== isBox(b)) return false;
+    if (a.printed || b.printed || a.x == null || b.x == null || isBox(a) !== isBox(b)) return false;
     if (!isBox(a)) return Math.abs(a.x - b.x) < 0.02;
     return Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > Math.max(a.w, b.w) / 2;
   };
@@ -71,15 +73,18 @@ export function placeCues(cues) {
 }
 export const scriptOrder = (cues) => placeCues(cues).map((x) => x.c);
 
-/** Things the caller says, in order. Cues marked on the same words go together on one GO, and so does a cue
-    grouped with the one above it (`joined`). `joined: false` keeps a cue on its own.
+/** Things the caller says, in order. These go together on one GO, at the place of the first: cues grouped by hand
+    (the same `group`), cues marked on the same words, and a cue joined to the one above it (`joined`).
+    `joined: false` keeps a cue on its own.
     Scenes come in their own order, each before the cue it was moved to, or else at the top of its first page. */
 export function buildSteps(cues, scenes = []) {
-  const calls = []; let was;
+  const calls = [], groups = new Map(); let was, prev;
   for (const { c, spot } of placeCues(cues.filter((x) => x.kind !== 'note'))) {
-    const last = calls.at(-1);
-    if (last && last.kind === c.kind && (c.joined ?? was === spot)) last.cues.push(c); else calls.push({ kind: c.kind, cues: [c] });
-    was = spot;
+    const key = c.group && c.kind + c.group;
+    let call = key ? groups.get(key) : prev && prev.kind === c.kind && (c.joined ?? was === spot) && prev;
+    if (call) call.cues.push(c); else calls.push(call = { kind: c.kind, cues: [c] });
+    if (key) groups.set(key, call);
+    was = spot; prev = call;
   }
   const out = []; let at = 0;
   for (const s of scenes.slice().sort(byOrder)) {

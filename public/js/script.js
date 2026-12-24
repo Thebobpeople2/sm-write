@@ -1,7 +1,9 @@
 import { html, useState, useRef, useEffect, useLayoutEffect, useMemo, useStore, useKeys, Field, NumField, Modal, ask, pickFile, toast } from './ui.js';
 import { saveFile } from './store.js';
-import { loadScript, openPdf } from './doc.js';
-import { uid, byOrder, byPlace, between, suggestNumber, cueLabel, isVisible, deleteCueOps, scriptOrder, buildSteps, pageRef, pageName, textTall, scaleFmt, refit, HIGHLIGHTS, COLORS } from './logic.js';
+import { loadScript, openPdf, pdfLines, shrinkPdf } from './doc.js';
+import { readCues } from './readcues.js';
+import { Scenes } from './scenes.js';
+import { uid, byOrder, byPlace, between, suggestNumber, cueLabel, isVisible, deleteCueOps, scriptOrder, buildSteps, pageRef, pageName, textTall, scaleFmt, refit, HIGHLIGHTS, COLORS, textColors, pageRange, DEFAULT_DEPTS } from './logic.js';
 import { Overlay, settle, marker, margins, pageTotal, homeX, cueColor, CUE_SIZE, NOTE } from './overlay.js';
 import { RichText } from './richtext.js';
 import { useLayers } from './layers.js';
@@ -39,7 +41,7 @@ export function Page({ doc, n, width, mg, cues, marks = [], depts, onDraw, onOpe
   return html`<div class=${'page' + (onDraw ? ' placing' : '')} ref=${ref} data-page=${n} style=${{ width: width * pageTotal(mg) + 'px', height: h + 'px' }} onPointerDown=${onDraw} onDblClick=${(e) => { const d = e.target.closest?.('[data-mark],[data-cue],[data-marker]')?.dataset; if (d) onOpen?.(d.mark || d.cue || d.marker); }}>
     <div class="paper" ref=${canvas} style=${{ left: mg.l * width + 'px', width: width + 'px' }}></div>
     ${near && html`<${Overlay} ...${{ placed, marks, depts, W: width, h, mg, ...rest }} />`}
-    ${spot && spot.mark && html`<${RichText} key=${naming} mark=${spot.mark} left=${(mg.l + spot.x) * width} top=${spot.y * h} scale=${width / 612} pageWidth=${width * pageTotal(mg)} onDone=${(v) => onNamed(naming, v)} />`}
+    ${spot && spot.mark && html`<${RichText} key=${naming} mark=${spot.mark} left=${(mg.l + spot.x) * width} top=${spot.y * h} scale=${width / 612} pageWidth=${width * pageTotal(mg)} colors=${textColors([...depts.values()].sort(byOrder))} onDone=${(v) => onNamed(naming, v)} />`}
     ${spot && !spot.mark && html`<${InlineWords} key=${naming} ...${spot} left=${(mg.l + spot.x) * width} top=${spot.y * h} px=${spot.fs * width} onDone=${(v) => onNamed(naming, v)} />`}</div>`;
 }
 
@@ -82,6 +84,7 @@ export function Script({ store, openChart, onDownload }) {
   const [ghost, setGhost] = useState(null), [draft, setDraft] = useState(null), [shape, setShapeRaw] = useState(() => (recall('shape') === 'end' ? 'end' : 'box')), [hue, setHueRaw] = useState(() => recall('hue', HIGHLIGHTS[0][1]));
   const setShape = (v) => { setShapeRaw(v); keep('shape', v); }, setHue = (v) => { setHueRaw(v); keep('hue', v); }, setOpen = (v) => { setOpenRaw(v); keep('panel', v); };
   const openEditor = (id) => { setSel(id); setEditing(true); setOpenRaw(true); setSheet('list'); }, closeEditor = () => setEditing(false);
+  const [multi, setMulti] = useState(new Set()), [picking, setPicking] = useState(false), [tab, setTab] = useState('cues');
   const scroller = useRef(), width = usePageWidth(scroller, pageTotal(mg), zoom, [!!doc]);
   const pages = useMemo(() => {
     const m = new Map(), at = (p) => { if (!m.has(p)) m.set(p, { cues: [], marks: [] }); return m.get(p); }, live = (r) => (ghost?.id === r.id ? { ...r, ...ghost } : r);
@@ -95,9 +98,19 @@ export function Script({ store, openChart, onDownload }) {
 
   /** Choosing what to add also shows its layer, so nothing vanishes as you place it. */
   function start(m, l = active, s = false) {
-    setMode(m); setLayer(l); setStby(s); setSel(null); setEditing(false);
+    unpick(); setMode(m); setLayer(l); setStby(s); setSel(null); setEditing(false);
     if (hidden.has(l)) { const n = new Set(hidden); n.delete(l); setHidden(n); }
   }
+  /** Several cues can be picked with Shift, or one tap at a time after Group with…, to be called together. */
+  const unpick = () => { setMulti(new Set()); setPicking(false); };
+  function pick(id) { const c = store.get(id); if (!c || c.kind === 'note') return toast('Blocking is not called, so it can\'t be grouped.'); const n = new Set(multi.size || !cue || cue.kind === 'note' || cue.id === id ? multi : [cue.id]); n.has(id) ? n.delete(id) : n.add(id); setMulti(n); setSel(null); setEditing(false); if (!n.size) setPicking(false); }
+  const together = (id) => buildSteps(cues).find((s) => s.cues.length > 1 && s.cues.some((c) => c.id === id));
+  function group() {
+    const list = cues.filter((c) => multi.has(c.id)); if (list.length < 2) return;
+    if (list.some((c) => c.kind !== list[0].kind)) return toast('Group standbys with standbys, and cues with cues. They are called at different times.');
+    const g = uid(); store.mutate(list.map((c) => ({ id: c.id, type: 'cue', patch: { group: g, joined: null } }))); unpick(); toast(`${list.length} ${list[0].kind === 'standby' ? 'standbys' : 'cues'} will be called together, at the first one.`);
+  }
+  const ungroup = (s) => { store.mutate(s.cues.map((c) => ({ id: c.id, type: 'cue', patch: { group: null, joined: false } }))); unpick(); toast('They will be called separately.'); };
   const stop = () => { setMode('select'); setStby(false); };
   const clickLayer = (id) => (!edit ? null : mode === 'cue' && active === id ? stop() : start('cue', id, stby && id !== 'note'));
 
@@ -131,7 +144,7 @@ export function Script({ store, openChart, onDownload }) {
   }
   // Open at the script's own page 1, past any cover pages.
   useEffect(() => { if (doc && width) goPage(script.firstPage || 1); }, [doc, !!width]);
-  const jump = (c) => { setSel(c.id); goPage(c.page, c.y); };
+  const jump = (c, e) => { if (edit && (e?.shiftKey || picking)) return pick(c.id); unpick(); setSel(c.id); goPage(c.page, c.y); };
   function onScroll() {
     const s = scroller.current, mid = s.scrollTop + s.clientHeight / 3;
     let n = 1; for (const el of s.children) if (el.offsetTop <= mid) n = Number(el.dataset.page); else break;
@@ -164,8 +177,10 @@ export function Script({ store, openChart, onDownload }) {
   /** Drag something on the page. A cue's text ('label') and its marker ('move') go separately. */
   function grab(e, r, how) {
     if (e.button) return;
-    e.preventDefault(); e.stopPropagation(); document.activeElement?.blur?.(); setSel(r.id);
+    e.preventDefault(); e.stopPropagation(); document.activeElement?.blur?.();
     const el = e.target.closest('.page'), a = spot(el, e), isCue = r.kind !== 'text' && r.kind !== 'highlight';
+    if (isCue && (e.shiftKey || picking)) return pick(r.id);
+    unpick(); setSel(r.id); if (how === 'printed') return;
     const home = isCue && settle(pages.get(r.page).cues, depts, mg, a.ratio).find((p) => p.c.id === r.id); let last = null;
     follow(e, (ev) => {
       if (!last && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 3) return;
@@ -186,7 +201,7 @@ export function Script({ store, openChart, onDownload }) {
   }
   useKeys((e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.key === 'Escape') { stop(); setSel(null); closeEditor(); }
+    if (e.key === 'Escape') { unpick(); stop(); setSel(null); closeEditor(); }
     if (e.key === 'Enter' && item && e.target.tagName !== 'BUTTON') { e.preventDefault(); openEditor(sel); }
     if (!edit) return;
     const n = Number(e.code.replace('Digit', '')), k = e.key.toLowerCase();
@@ -204,6 +219,9 @@ export function Script({ store, openChart, onDownload }) {
   const allKeys = [...layers.map((l) => l.id), 'note', 'none'], loose = store.list('mark').some((m) => !m.dept);
   function addLayer() { const id = uid(); store.mutate([{ id, type: 'dept', patch: { code: '', name: 'New layer', color: COLORS[layers.length % COLORS.length], order: (layers.at(-1)?.order || 0) + 1 } }]); setDialog({ layer: id }); }
   const shown = cues.filter((c) => isVisible(c, hidden) && (!filter || (filter === 'note' ? c.kind === 'note' : c.dept === filter && c.kind !== 'note')));
+  // For the list: which cues are called with an earlier one, and where each scene begins.
+  const scenes = store.list('scene').slice().sort(byOrder), steps = buildSteps(cues, scenes), follows = new Map(), heads = new Map(); let waiting = [];
+  for (const s of steps) { if (s.kind === 'scene') { waiting.push(s.cues[0]); continue; } if (waiting.length) heads.set(s.cues[0].id, waiting); waiting = []; for (const c of s.cues.slice(1)) follows.set(c.id, cueLabel(s.cues[0], depts)); }
   const first = script?.firstPage || 1, onto = active === 'note' ? 'Blocking' : depts.get(active)?.name, hint = !doc ? '' : !adding ? '' : kind === 'text' ? `Click where the text goes. It will be on ${onto}.` : kind === 'highlight' ? `Drag across the words. They go on ${onto}.` : SHAPES.find(([k]) => k === shape)[2];
   const row = (id, name, color, menu) => html`<li key=${id} class=${`${active === id && edit ? (adding ? 'on' : 'cur') : ''}${hidden.has(id) ? ' off' : ''}`}>
     <button class="layer" aria-pressed=${mode === 'cue' && active === id} disabled=${!edit} title=${edit ? `Add a cue on ${name}` : name} onClick=${() => clickLayer(id)}><i style=${{ background: color }}></i><span>${name}</span></button>
@@ -228,20 +246,21 @@ export function Script({ store, openChart, onDownload }) {
         ${doc && html`<div class="pager"><button class="tool" aria-label="Previous page" disabled=${pageNow <= 1} onClick=${() => goPage(pageNow - 1)}>‹</button><select aria-label="Go to page" value=${pageNow} onChange=${(e) => goPage(Number(e.target.value))}>${doc.ratios.map((_, i) => html`<option value=${i + 1}>${pageName(i + 1, first)}</option>`)}</select><button class="tool" aria-label="Next page" disabled=${pageNow >= doc.count} onClick=${() => goPage(pageNow + 1)}>›</button></div>
         <button class="tool" aria-label="Zoom out" onClick=${() => setZoom(Math.max(0.5, zoom - 0.1))}>−</button><button class="tool" aria-label="Zoom in" onClick=${() => setZoom(Math.min(2.5, zoom + 0.1))}>+</button>`}
         ${edit && html`${doc && html`<button class="tool" onClick=${() => setDialog('margins')}>Page setup</button>`}<button class="tool" onClick=${() => setDialog('import')}>${script ? 'Replace script' : 'Add script'}</button>`}</div>
-      ${doc ? html`<div class="pages" ref=${scroller} onScroll=${onScroll}>${width > 0 && doc.ratios.map((_, i) => html`<${Page} key=${script.fileId + i} doc=${doc} n=${i + 1} width=${width} mg=${mg} depts=${depts} cues=${pages.get(i + 1)?.cues || []} marks=${pages.get(i + 1)?.marks} selected=${sel} onDraw=${adding ? draw : null} onPick=${(c) => setSel(c.id)} onOpen=${openItem} naming=${naming} onNamed=${named} grab=${edit && !adding ? grab : null} draft=${draft?.page === i + 1 ? draft : null} />`)}</div>`
+      ${doc ? html`<div class="pages" ref=${scroller} onScroll=${onScroll}>${width > 0 && doc.ratios.map((_, i) => html`<${Page} key=${script.fileId + i} doc=${doc} n=${i + 1} width=${width} mg=${mg} depts=${depts} cues=${pages.get(i + 1)?.cues || []} marks=${pages.get(i + 1)?.marks} selected=${sel} onDraw=${adding ? draw : null} picked=${multi} onPick=${(c) => { if (!edit) setSel(c.id); }} onOpen=${openItem} naming=${naming} onNamed=${named} grab=${edit && !adding ? grab : null} draft=${draft?.page === i + 1 ? draft : null} />`)}</div>`
       : error ? html`<div class="empty"><h2>The script didn't open</h2><p>${error}</p></div>`
       : script ? html`<div class="empty"><p>Opening the script…</p></div>`
       : html`<div class="empty"><h2>No script yet</h2><p>Add your script as a PDF, or paste the text. Then click a layer and mark the words to place a cue.</p>${edit && html`<button class="primary" onClick=${() => setDialog('import')}>Add script</button><p class="hint">No script to hand? You can still build the cue list. Click a layer to add to it.</p>`}</div>`}
       ${adding && doc && html`<div class="floating add-bar"><span role="status">${hint}</span>${mode === 'highlight' && html`<${Pens} value=${hue} onPick=${setHue} />`}<button onClick=${stop}>Done</button></div>`}
-      ${item && !editing && !naming && !adding && html`<div class="floating sel-bar"><span>${cue ? cueLabel(cue, depts) : mark.kind === 'text' ? 'Text' : 'Highlight'}</span>${edit && mark?.kind === 'highlight' && html`<${Pens} value=${mark.color} onPick=${(c) => { setHue(c); store.mutate([{ id: mark.id, type: 'mark', patch: { color: c } }]); }} />`}${edit && mark?.kind === 'text' && html`<button onClick=${() => setNaming(sel)}>Edit words</button>`}<button onClick=${() => openEditor(sel)}>${edit ? 'Edit' : 'Details'}</button>${edit && html`<button onClick=${() => remove(item)}>Delete</button>`}<button aria-label="Deselect" onClick=${() => setSel(null)}>✕</button></div>`}
+      ${(multi.size > 0 || picking) && html`<div class="floating sel-bar"><span role="status">${multi.size < 2 ? `${multi.size} selected. ${picking ? 'Tap' : 'Shift-click'} another cue` : `${multi.size} selected`}</span><button disabled=${multi.size < 2} onClick=${group}>Group</button>${[...multi].some(together) && html`<button onClick=${() => { for (const s of new Set([...multi].map((id) => together(id)?.cues[0].id).filter(Boolean))) ungroup(together(s)); }}>Ungroup</button>`}<button onClick=${unpick}>Cancel</button></div>`}
+      ${item && !multi.size && !picking && !editing && !naming && !adding && html`<div class="floating sel-bar"><span>${cue ? (together(sel) ? `${cueLabel(cue, depts)}, called with ${together(sel).cues.filter((c) => c.id !== sel).map((c) => cueLabel(c, depts)).join(', ')}` : cueLabel(cue, depts)) : mark.kind === 'text' ? 'Text' : 'Highlight'}</span>${edit && mark?.kind === 'highlight' && html`<${Pens} value=${mark.color} onPick=${(c) => { setHue(c); store.mutate([{ id: mark.id, type: 'mark', patch: { color: c } }]); }} />`}${edit && mark?.kind === 'text' && html`<button onClick=${() => setNaming(sel)}>Edit words</button>`}<button onClick=${() => openEditor(sel)}>${edit ? 'Edit' : 'Details'}</button>${edit && cue && cue.kind !== 'note' && html`<button onClick=${() => { setMulti(new Set([sel])); setPicking(true); setSel(null); }}>Group with…</button>${together(sel) && html`<button onClick=${() => ungroup(together(sel))}>Ungroup</button>`}`}${edit && html`<button onClick=${() => remove(item)}>Delete</button>`}<button aria-label="Deselect" onClick=${() => setSel(null)}>✕</button></div>`}
     </section>
     <aside class="side right"><button class="drawer" aria-expanded=${open} aria-label=${open ? 'Hide the cue list' : 'Show the cue list'} onClick=${() => setOpen(!open)}>${open ? '›' : '‹'}</button>${open && html`
       ${editing && cue ? html`<${CueEditor} key=${cue.id} ...${{ store, edit, cue, depts, layers, doc, openChart, remove, swap, cues, first }} back=${closeEditor} />`
       : editing && mark ? html`<${MarkEditor} key=${mark.id} ...${{ store, edit, mark: ghost?.id === mark.id ? { ...mark, ...ghost } : mark, deptList: layers, remove, setGhost, setHue }} back=${closeEditor} />` : html`
-      <div class="side-head"><h2>Cue list</h2><select aria-label="Show" value=${filter} onChange=${(e) => setFilter(e.target.value)}><option value="">Everything</option>${layers.map((d) => html`<option value=${d.id}>${d.name}</option>`)}<option value="note">Blocking</option></select></div>
-      ${shown.length ? html`<ul class="cue-list">${shown.map((c) => html`<li key=${c.id} class=${c.id === sel ? 'on' : ''}><button onClick=${() => jump(c)} onDblClick=${() => openEditor(c.id)}><i style=${{ background: cueColor(c, depts) }}></i><b>${cueLabel(c, depts)}</b><span>${c.text || ''}</span><em>${doc ? pageRef(c.page, first) : ''}</em></button></li>`)}</ul>` : html`<p class="hint pad">${!cues.length ? 'Cues appear here in script order.' : hidden.size ? 'Nothing to show. Some layers are hidden.' : 'Nothing on this layer yet.'}</p>`}`}`}
+      <div class="side-head"><div class="seg" role="group" aria-label="Side panel"><button aria-pressed=${tab === 'cues'} onClick=${() => setTab('cues')}>Cues</button><button aria-pressed=${tab === 'scenes'} onClick=${() => setTab('scenes')}>Scenes</button></div>${tab === 'cues' && html`<select aria-label="Show" value=${filter} onChange=${(e) => setFilter(e.target.value)}><option value="">Everything</option>${layers.map((d) => html`<option value=${d.id}>${d.name}</option>`)}<option value="note">Blocking</option></select>`}</div>
+      ${tab === 'scenes' ? html`<div class="scene-panel"><${Scenes} store=${edit ? store : { ...store, canEdit: false, list: (t) => store.list(t) }} scenes=${scenes} script=${script} count=${doc?.count} pageNow=${doc && pageNow} onGo=${doc && goPage} /></div>` : shown.length ? html`<ul class="cue-list">${shown.map((c) => html`${heads.get(c.id)?.map((s) => html`<li key=${s.id} class="scene-head"><button onClick=${() => s.goto && goPage(s.goto)}><b>${s.name}</b><em>${doc ? pageRange(s.goto, s.to, first) : ''}</em></button></li>`)}<li key=${c.id} class=${`${c.id === sel ? 'on' : ''}${multi.has(c.id) ? ' picked' : ''}${follows.has(c.id) ? ' with' : ''}`}><button title=${edit ? 'Shift-click to select several' : ''} onClick=${(e) => jump(c, e)} onDblClick=${() => openEditor(c.id)}><i style=${{ background: cueColor(c, depts) }}></i><b>${cueLabel(c, depts)}</b><span>${c.text || ''}${follows.has(c.id) ? html`<small>with ${follows.get(c.id)}</small>` : ''}</span><em>${doc ? pageRef(c.page, first) : ''}</em></button></li>`)}</ul>` : html`<p class="hint pad">${!cues.length ? 'Cues appear here in script order.' : hidden.size ? 'Nothing to show. Some layers are hidden.' : 'Nothing on this layer yet.'}</p>`}`}`}
     </aside>
-    ${dialog === 'import' && html`<${ImportScript} store=${store} replacing=${!!script} onClose=${() => setDialog(null)} />`}
+    ${dialog === 'import' && html`<${ImportScript} store=${store} replacing=${!!script} onTaken=${(n) => setTimeout(() => goPage(n), 60)} onClose=${() => setDialog(null)} />`}
     ${dialog === 'margins' && html`<${PageSetup} store=${store} script=${script} count=${doc?.count || 0} pageNow=${pageNow} onClose=${() => setDialog(null)} />`}
     ${dialog?.layer && html`<${LayerEditor} store=${store} edit=${edit} id=${dialog.layer} layers=${layers} only=${() => { setHidden(new Set([...layers.filter((l) => l.id !== dialog.layer).map((l) => l.id), 'note', 'none'])); setDialog(null); }} onClose=${() => setDialog(null)} />`}
   </div>`;
@@ -257,7 +276,7 @@ function MarkEditor({ store, edit, mark, deptList, remove, setGhost, setHue, bac
   return html`<section class="group"><button class="ghost back" onClick=${back}>← Cue list</button><h3>${isText ? 'Text' : 'Highlight'}</h3>
     ${isText ? html`<${Field} area label="Words" value=${store.get(mark.id)?.text} disabled=${!edit} onDraft=${(text) => setGhost(text == null ? null : { id: mark.id, ...words(text) })} onSave=${(text) => (text.trim() ? save(words(text)) : remove(mark))} />
       ${edit && html`<div class="size"><${NumField} label="Size (points)" value=${mark.size} min=${4} max=${300} onSave=${size} /><button aria-label="Smaller" onClick=${() => size(mark.size - (mark.size > 24 ? 4 : 1))}>A−</button><button aria-label="Larger" onClick=${() => size(mark.size + (mark.size >= 24 ? 4 : 1))}>A+</button></div>
-      <div class="field"><span>Colour</span><div class="swatches">${['#1f2529', ...COLORS].map((c) => html`<button type="button" aria-label=${'Colour ' + c} aria-pressed=${c === mark.color} style=${{ background: c }} onClick=${() => save({ color: c, ...(mark.fmt?.length ? { fmt: mark.fmt.filter((f) => f.size).map(({ s, e, size }) => ({ s, e, size })) } : {}) })}></button>`)}</div></div>`}`
+      <div class="field"><span>Colour</span><div class="swatches">${textColors(deptList).map((c) => html`<button type="button" aria-label=${'Colour ' + c} aria-pressed=${c === mark.color?.toLowerCase()} style=${{ background: c }} onClick=${() => save({ color: c, ...(mark.fmt?.length ? { fmt: mark.fmt.filter((f) => f.size).map(({ s, e, size }) => ({ s, e, size })) } : {}) })}></button>`)}</div></div>`}`
     : edit && html`<div class="field"><span>Colour</span><${Pens} value=${mark.color} onPick=${(c) => { setHue(c); save({ color: c }); }} /></div>`}
     <label class="field"><span>Layer</span><select disabled=${!edit} value=${mark.dept || ''} onChange=${(e) => save({ dept: e.target.value || null })}>${!mark.dept && html`<option value="">No layer</option>`}${deptList.map((d) => html`<option value=${d.id}>${d.name}</option>`)}<option value="note">Blocking</option></select></label>
     <p class="hint">${edit ? `Drag to move it, or drag its corner to resize. ${isText ? 'To style part of it, double-click it on the script and select the words. ' : ''}` : ''}It hides and prints with its layer.</p>
@@ -276,11 +295,12 @@ function CueEditor({ store, edit, cue, depts, layers, doc, openChart, remove, sw
       ${!note && html`<label class="field"><span>Layer</span><select disabled=${!edit} value=${cue.dept} onChange=${(e) => save({ dept: e.target.value })}>${layers.map((d) => html`<option value=${d.id}>${d.name}</option>`)}</select></label>`}</div>
     <${Field} area label=${note ? 'Blocking' : 'Description, or the word to call it on'} value=${cue.text} disabled=${!edit} onSave=${(text) => save({ text })} />
     ${!note && doc && html`<label class="check"><input type="checkbox" disabled=${!edit} checked=${!!cue.showText} onChange=${(e) => save({ showText: e.target.checked })} />Show the description on the script</label>`}
-    ${!note && html`<label class="check"><input type="checkbox" disabled=${!edit} checked=${buildSteps(cues).some((s) => s.cues.includes(cue) && s.cues[0] !== cue)} onChange=${(e) => save({ joined: e.target.checked })} />Call together with the ${cue.kind} above</label>`}
-    ${doc && html`${edit && html`<div class="size"><${NumField} label="Text size (points)" value=${size} min=${4} max=${300} onSave=${resize} /><button aria-label="Smaller" onClick=${() => resize(size - 1)}>A−</button><button aria-label="Larger" onClick=${() => resize(size + 1)}>A+</button></div>`}
+    ${!note && html`<label class="check"><input type="checkbox" disabled=${!edit} checked=${buildSteps(cues).some((s) => s.cues.includes(cue) && s.cues[0] !== cue)} onChange=${(e) => save({ joined: e.target.checked, group: null })} />Call together with the ${cue.kind} above</label>`}
+    ${cue.plain && !note && html`<label class="check"><input type="checkbox" disabled=${!edit} checked=${false} onChange=${() => save({ plain: false })} />Write ${depts.get(cue.dept)?.code || 'the layer code'} before it</label>`}
+    ${doc && html`${(cue.printed || cue.printed === false) && html`<label class="check"><input type="checkbox" disabled=${!edit} checked=${!!cue.printed} onChange=${(e) => save({ printed: e.target.checked })} />Already written on the script page. Untick to draw it as a movable cue.</label>`}${edit && !cue.printed && html`<div class="size"><${NumField} label="Text size (points)" value=${size} min=${4} max=${300} onSave=${resize} /><button aria-label="Smaller" onClick=${() => resize(size - 1)}>A−</button><button aria-label="Larger" onClick=${() => resize(size + 1)}>A+</button></div>`}
     <div class="row2"><label class="field"><span>Marker</span><select disabled=${!edit} value=${marker(cue).shape} onChange=${(e) => { const m = marker(cue), w = cue.w || 0.2; save({ shape: e.target.value, y: m.y, h: m.h, ...(e.target.value === 'box' ? { w, x: Math.min(cue.x ?? 0.7, 1 - w) } : {}) }); }}>${SHAPES.map(([k, l]) => html`<option value=${k}>${l}</option>`)}</select></label>
       <${NumField} label=${`Page (1 to ${doc.count - first + 1})`} min=${2 - first} max=${doc.count - first + 1} value=${cue.page - first + 1} disabled=${!edit} onSave=${(p) => save({ page: Math.round(p) + first - 1 })} /></div>
-    ${edit && html`<p class="hint">Drag the text or the marker on the script. Each moves on its own.</p>`}`}
+    ${edit && !cue.printed && html`<p class="hint">Drag the text or the marker on the script. Each moves on its own.</p>`}`}
     <label class="field"><span>Stage chart from here</span><select disabled=${!edit} value=${cue.chartId || ''} onChange=${(e) => save({ chartId: e.target.value || null })}><option value="">None</option>${charts.map((c, n) => html`<option value=${c.id}>${n + 1}. ${c.name}</option>`)}</select></label>
     ${cue.chartId && store.get(cue.chartId) && html`<button class="block" onClick=${() => openChart(cue.chartId)}>Open this chart</button>`}
     ${edit && html`<div class="row">${!doc && html`<button disabled=${i <= 0} onClick=${() => swap(cue, -1)}>Move up</button><button disabled=${i >= cues.length - 1} onClick=${() => swap(cue, 1)}>Move down</button>`}<button class="danger-text" onClick=${() => remove(cue)}>Delete</button></div>`}</section>`;
@@ -318,27 +338,56 @@ function LayerEditor({ store, edit, id, layers, only, onClose }) {
     <footer><button disabled=${i <= 0} onClick=${() => move(-1)}>Move up</button><button disabled=${i >= layers.length - 1} onClick=${() => move(1)}>Move down</button><button class="danger-text" onClick=${remove}>Delete</button></footer>`}<//>`;
 }
 
-function ImportScript({ store, replacing, onClose }) {
-  const [text, setText] = useState(''), [busy, setBusy] = useState(false), [err, setErr] = useState('');
+function ImportScript({ store, replacing, onTaken, onClose }) {
+  const [text, setText] = useState(''), [busy, setBusy] = useState(''), [err, setErr] = useState(''), [found, setFound] = useState(null);
   async function save(blob, format, name) {
-    setBusy(true); setErr('');
+    setBusy('Reading the script…'); setErr('');
     try {
+      let read = null;
+      if (format === 'pdf') {
+        const pdf = await openPdf(blob); // fail here, not after everyone has synced a broken file
+        read = readCues(await pdfLines(pdf));
+        if (blob.size > 30e6) { blob = await shrinkPdf(pdf, (n, of) => setBusy(`Making a smaller copy: page ${n} of ${of}`)); setBusy('Saving…'); }
+        pdf.loadingTask?.destroy?.();
+      }
       if (blob.size > 40e6) throw new Error('That file is over 40 MB. Export a smaller PDF and try again.');
-      if (format === 'pdf') await openPdf(blob); // fail here, not after everyone has synced a broken file
       const fileId = await saveFile(store.id, blob, format === 'pdf' ? 'application/pdf' : 'text/plain'), id = uid();
       store.mutate([{ id, type: 'script', patch: { fileId, format, name, order: Date.now() } }, ...(replacing ? [] : store.list('cue').filter((c) => c.y > 0.98).map((c, i) => ({ id: c.id, type: 'cue', patch: { page: 1, y: Math.min(0.97, 0.05 + i * 0.03) } })))]);
-      onClose();
-    } catch (e) { setErr(e.message); setBusy(false); }
+      if (read?.cues.length > 2) { setFound({ ...read, script: id }); setBusy(''); } else onClose();
+    } catch (e) { setErr(e.message); setBusy(''); }
   }
   async function choose() {
     const f = await pickFile('.pdf,.txt,application/pdf,text/plain'); if (!f) return;
     /pdf/i.test(f.type) || /\.pdf$/i.test(f.name) ? save(f, 'pdf', f.name) : save(f, 'text', f.name);
   }
+  function take() {
+    const layers = store.list('dept').slice().sort(byOrder), ops = [], ids = new Map(), at = Date.now();
+    const layer = (code) => { // use the show's own layer, or add the one that is missing
+      if (!ids.has(code)) {
+        const d = DEFAULT_DEPTS.find((x) => x.code === code), have = layers.find((l) => (l.code || '') === code && (code || l.name === d.name)) || layers.find((l) => l.name.toLowerCase() === d.name.toLowerCase()), id = have?.id || uid();
+        if (!have) ops.push({ id, type: 'dept', patch: { ...d, order: (layers.at(-1)?.order || 0) + 1 + ids.size } });
+        ids.set(code, id);
+      }
+      return ids.get(code);
+    };
+    const made = found.cues.map(({ code, ...c }, i) => { const id = uid(); ops.push({ id, type: 'cue', patch: { ...c, dept: layer(code), shape: 'box', lx: c.x, ly: c.y, order: at + i, printed: true } }); return id; });
+    if (!store.list('scene').length) found.scenes.forEach((s, i) => ops.push({ id: uid(), type: 'scene', patch: { name: `Scene ${i + 1}`, page: s.page, endPage: s.endPage > s.page ? s.endPage : null, ...(s.before != null ? { before: made[s.before] } : {}), order: i + 1 } }));
+    if (found.first > 1) ops.push({ id: found.script, type: 'script', patch: { firstPage: found.first } });
+    store.mutate(ops); onClose(); onTaken(found.first); toast(`${made.length} cues added. Undo takes them off again.`);
+  }
+  if (found) {
+    const n = (k) => found.cues.filter((c) => c.kind === k).length, newScenes = !store.list('scene').length && found.scenes.length, had = store.list('cue').length;
+    return html`<${Modal} title="This script already has cues" onClose=${onClose}><p>Found <b>${n('cue')} cues</b> and <b>${n('standby')} standbys</b> written on it${newScenes ? html`, and <b>${newScenes} scenes</b>` : ''}.</p>
+      <ul class="found">${found.cues.slice(0, 6).map((c) => html`<li>${c.kind === 'standby' ? 'Stby ' : ''}${c.plain ? '' : c.code + ' '}${c.number}<em>PDF page ${c.page}</em></li>`)}${found.cues.length > 6 && html`<li>and ${found.cues.length - 6} more</li>`}</ul>
+      <p class="hint">Adding them puts each one on its layer and in the call list. The page keeps its own writing, so nothing is drawn twice. Check the order before you call from it.</p>
+      ${had > 0 && html`<p class="hint">This show already has ${had} ${had === 1 ? 'cue' : 'cues'}. They stay, so skip this if they are the same ones.</p>`}
+      <footer><button onClick=${onClose}>Skip</button><button class="primary" onClick=${take}>Add the cues</button></footer><//>`;
+  }
   return html`<${Modal} title=${replacing ? 'Replace the script' : 'Add your script'} onClose=${onClose}>
     ${replacing && html`<p class="hint">Cues keep their page and position. If the new pages differ, drag the cues that moved. Press Ctrl+Z to go back to the old script.</p>`}
-    <button class="primary block" disabled=${busy} onClick=${choose}>${busy ? 'Reading the script…' : 'Choose a PDF or text file'}</button>
-    <p class="hint">Word or Google Docs: save the script as a PDF first.</p>
+    <button class="primary block" disabled=${!!busy} onClick=${choose}>${busy || 'Choose a PDF or text file'}</button>
+    <p class="hint">Word or Google Docs: save the script as a PDF first. If cues such as “LxQ 5” or “Stby Mic 3” are already typed on the PDF, they can be added for you.</p>
     <label class="field"><span>Or paste the text</span><textarea rows="8" value=${text} onInput=${(e) => setText(e.target.value)}></textarea></label>
     ${err && html`<p class="error" role="alert">${err}</p>`}
-    <footer><button disabled=${busy || !text.trim()} onClick=${() => save(new Blob([text]), 'text', 'Pasted script')}>Use this text</button></footer><//>`;
+    <footer><button disabled=${!!busy || !text.trim()} onClick=${() => save(new Blob([text]), 'text', 'Pasted script')}>Use this text</button></footer><//>`;
 }
