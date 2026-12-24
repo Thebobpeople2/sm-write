@@ -1,7 +1,7 @@
 import { html, useState, useRef, useEffect, useLayoutEffect, useMemo, useStore, useKeys, Field, NumField, Modal, ask, pickFile, toast } from './ui.js';
 import { saveFile } from './store.js';
 import { loadScript, openPdf } from './doc.js';
-import { uid, byOrder, byPlace, between, suggestNumber, cueLabel, isVisible, deleteCueOps, pageRef, pageName, textTall, scaleFmt, refit, HIGHLIGHTS, COLORS } from './logic.js';
+import { uid, byOrder, byPlace, between, suggestNumber, cueLabel, isVisible, deleteCueOps, scriptOrder, buildSteps, pageRef, pageName, textTall, scaleFmt, refit, HIGHLIGHTS, COLORS } from './logic.js';
 import { Overlay, settle, marker, margins, pageTotal, homeX, cueColor, CUE_SIZE, NOTE } from './overlay.js';
 import { RichText } from './richtext.js';
 import { useLayers } from './layers.js';
@@ -75,7 +75,7 @@ export function Script({ store, openChart, onDownload }) {
   useStore(store);
   const [locked, setLocked] = useState(phone), edit = store.canEdit && !locked;
   const { script, doc, error } = useDoc(store), depts = deptMap(store), layers = store.list('dept').slice().sort(byOrder), mg = margins(store.show);
-  const cues = store.list('cue').slice().sort(byPlace), [hidden, setHidden] = useLayers(store);
+  const cues = scriptOrder(store.list('cue')), [hidden, setHidden] = useLayers(store);
   // What the next click on the script does: select, or add a cue, text or highlight on the active layer.
   const [mode, setMode] = useState('select'), [layer, setLayer] = useState(null), [stby, setStby] = useState(false);
   const [sel, setSel] = useState(null), [editing, setEditing] = useState(false), [naming, setNaming] = useState(null), [sheet, setSheet] = useState(null), [filter, setFilter] = useState(''), [dialog, setDialog] = useState(null), [zoom, setZoom] = useState(1), [open, setOpenRaw] = useState(() => recall('panel', true)), [pageNow, setPageNow] = useState(1);
@@ -276,7 +276,7 @@ function CueEditor({ store, edit, cue, depts, layers, doc, openChart, remove, sw
       ${!note && html`<label class="field"><span>Layer</span><select disabled=${!edit} value=${cue.dept} onChange=${(e) => save({ dept: e.target.value })}>${layers.map((d) => html`<option value=${d.id}>${d.name}</option>`)}</select></label>`}</div>
     <${Field} area label=${note ? 'Blocking' : 'Description, or the word to call it on'} value=${cue.text} disabled=${!edit} onSave=${(text) => save({ text })} />
     ${!note && doc && html`<label class="check"><input type="checkbox" disabled=${!edit} checked=${!!cue.showText} onChange=${(e) => save({ showText: e.target.checked })} />Show the description on the script</label>`}
-    ${!note && html`<label class="check"><input type="checkbox" disabled=${!edit} checked=${!!cue.joined} onChange=${(e) => save({ joined: e.target.checked })} />Call together with the ${cue.kind} above</label>`}
+    ${!note && html`<label class="check"><input type="checkbox" disabled=${!edit} checked=${buildSteps(cues).some((s) => s.cues.includes(cue) && s.cues[0] !== cue)} onChange=${(e) => save({ joined: e.target.checked })} />Call together with the ${cue.kind} above</label>`}
     ${doc && html`${edit && html`<div class="size"><${NumField} label="Text size (points)" value=${size} min=${4} max=${300} onSave=${resize} /><button aria-label="Smaller" onClick=${() => resize(size - 1)}>A−</button><button aria-label="Larger" onClick=${() => resize(size + 1)}>A+</button></div>`}
     <div class="row2"><label class="field"><span>Marker</span><select disabled=${!edit} value=${marker(cue).shape} onChange=${(e) => { const m = marker(cue), w = cue.w || 0.2; save({ shape: e.target.value, y: m.y, h: m.h, ...(e.target.value === 'box' ? { w, x: Math.min(cue.x ?? 0.7, 1 - w) } : {}) }); }}>${SHAPES.map(([k, l]) => html`<option value=${k}>${l}</option>`)}</select></label>
       <${NumField} label=${`Page (1 to ${doc.count - first + 1})`} min=${2 - first} max=${doc.count - first + 1} value=${cue.page - first + 1} disabled=${!edit} onSave=${(p) => save({ page: Math.round(p) + first - 1 })} /></div>

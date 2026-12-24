@@ -106,8 +106,11 @@ export function createApp(db) {
     return { email, name, password };
   }
   function checkNewPassword(p) { need(typeof p === 'string' && p.length >= 8 && p.length <= 200, 400, 'Use a password of at least 8 characters.'); }
+  // What someone may do: their own access, or editing if any role they hold gives it.
+  const ACCESS = `case when m.role='viewer' and exists (select 1 from member_roles mr join show_roles r on r.id=mr.role_id
+    where mr.show_id=m.show_id and mr.user_id=m.user_id and r.access='editor') then 'editor' else m.role end`;
   async function roleOf(q, showId, userId) {
-    return (await q('select role from members where show_id=$1 and user_id=$2', [showId, userId]))[0]?.role;
+    return (await q(`select ${ACCESS} role from members m where m.show_id=$1 and m.user_id=$2`, [showId, userId]))[0]?.role;
   }
   const member = (min) => async (req, res, next) => {
     need(req.user, 401, 'Please sign in.');
@@ -300,7 +303,7 @@ export function createApp(db) {
 
   /* ----- shows ----- */
   api.get('/shows', auth, async (req, res) => {
-    res.json({ shows: await db.q('select s.id, s.title, s.rev, m.role from shows s join members m on m.show_id=s.id where m.user_id=$1 order by s.created_at desc', [req.user.id]) });
+    res.json({ shows: await db.q(`select s.id, s.title, s.rev, ${ACCESS} role from shows s join members m on m.show_id=s.id where m.user_id=$1 order by s.created_at desc`, [req.user.id]) });
   });
   api.post('/shows', auth, async (req, res) => {
     const { id } = req.body || {}, title = String(req.body?.title || '').trim().slice(0, 120);
@@ -322,7 +325,36 @@ export function createApp(db) {
   });
 
   api.get('/shows/:id/members', member('viewer'), async (req, res) => {
-    res.json({ members: await db.q('select u.id, u.name, u.email, u.profile, m.role from members m join users u on u.id=m.user_id where m.show_id=$1 order by u.name', [req.params.id]) });
+    const id = req.params.id, held = await db.q('select user_id, role_id from member_roles where show_id=$1', [id]);
+    const members = await db.q(`select u.id, u.name, u.email, u.profile, m.role, ${ACCESS} access from members m join users u on u.id=m.user_id where m.show_id=$1 order by u.name`, [id]);
+    res.json({ members: members.map((m) => ({ ...m, roles: held.filter((h) => h.user_id === m.id).map((h) => h.role_id) })), roles: await db.q('select id, name, access from show_roles where show_id=$1 order by name', [id]) });
+  });
+  const readRole = (b = {}) => {
+    const name = String(b.name || '').trim().slice(0, 60);
+    need(name, 400, 'Name the role.'); need(['viewer', 'editor'].includes(b.access), 400, 'Choose what the role can do.');
+    return [name, b.access];
+  };
+  api.post('/shows/:id/roles', member('owner'), async (req, res) => {
+    const id = newId(); await db.q('insert into show_roles (id,show_id,name,access) values ($1,$2,$3,$4)', [id, req.params.id, ...readRole(req.body)]);
+    res.json({ id });
+  });
+  api.put('/shows/:id/roles/:rid', member('owner'), async (req, res) => {
+    need((await db.q('update show_roles set name=$3, access=$4 where show_id=$1 and id=$2 returning id', [req.params.id, req.params.rid, ...readRole(req.body)])).length, 404, 'That role was deleted.');
+    res.json({ ok: true });
+  });
+  api.delete('/shows/:id/roles/:rid', member('owner'), async (req, res) => {
+    await db.q('delete from show_roles where show_id=$1 and id=$2', [req.params.id, req.params.rid]);
+    res.json({ ok: true });
+  });
+  api.put('/shows/:id/members/:uid/roles', member('owner'), async (req, res) => {
+    const { id, uid } = req.params, want = req.body?.roles;
+    need(Array.isArray(want) && want.every((x) => typeof x === 'string') && want.length <= 100, 400, 'Bad request.');
+    await db.tx(async (q) => {
+      need(await roleOf(q, id, uid), 404, 'They are no longer on this show.');
+      await q('delete from member_roles where show_id=$1 and user_id=$2', [id, uid]);
+      await q('insert into member_roles select $1, $2, id from show_roles where show_id=$1 and id = any($3::text[])', [id, uid, want]);
+    });
+    res.json({ ok: true });
   });
   async function changeMember(showId, uid, role) {
     await db.tx(async (q) => {

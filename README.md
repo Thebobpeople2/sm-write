@@ -5,9 +5,9 @@ Stage charts, a prompt script and show calling for a stage management team. It r
 - **Script**: import a PDF or paste text, then mark cues, standbys and blocking with a box or an end mark. The cue text and its marker move separately. Add text at any size, colour or resize just part of it, highlight in six colours, and widen the page margins if you need room.
 - **Layers**: click a layer to add a cue on it. Standbys, text and highlights belong to the layer they were made on, and hide and print with it.
 - **Charts**: place cast and set pieces on a scaled stage over your ground plan. See moves between charts and any performer's track.
-- **Call**: standby and GO with the space bar, show and act clocks, break timing, a run report. Call by cue, or only by scene, each with its own range of pages. The report has the time of day every scene changed. Teammates can follow live.
+- **Call**: standby and GO with the space bar, show and act clocks, and break timing. Cues and scenes are in one list, in script order; cues marked on the same words are called together. Each show ends with a performance report to print or download: your notes, and the time of day every scene and cue was called. Teammates can follow live.
 - **Files**: folders and files for the show. Editors manage them; cast and crew preview them with a link and no account. Mark items Team only to keep them off the link, or lock a file or folder with a password. Search, sort, star, move and download several at once as a zip.
-- **Team**: owners, editors and view-only members, who join by invite link.
+- **Team**: owners, editors and view-only members, who join by invite link. Owners make roles, such as Deputy Stage Manager, give them to people, and choose which roles can edit.
 - **Profiles and chat**: a picture, role and colour for each person, a chat for each show, and direct messages between people who share a show. Chat needs a connection.
 - **Phones**: read and download the script, call the show and chat.
 - **Print and download**: the script with its cues as a PDF, charts and cue sheets, or save any of them as a PDF.

@@ -138,6 +138,21 @@ test('locked files stay shut without the password, however they are asked for', 
   await owner('POST', S + '/share', { on: false });
 });
 
+test('a role can make people editors, for as long as they hold it', async () => {
+  await owner('POST', '/shows', { id: 'r1', title: 'Roles' }); await owner('POST', '/shows', { id: 'r2', title: 'Other' });
+  const crew = client(), crewId = (await crew('POST', `/invite/${(await owner('POST', '/shows/r1/invites', { role: 'viewer' })).body.token}`, acct('crew'))).body.user.id;
+  const add = async (show, name, access) => (await owner('POST', `/shows/${show}/roles`, { name, access })).body.id, give = (roles, c = owner) => c('PUT', `/shows/r1/members/${crewId}/roles`, { roles });
+  const dsm = await add('r1', 'Deputy', 'editor'), cast = await add('r1', 'Cast', 'viewer'), other = await add('r2', 'Boss', 'editor');
+  const can = async () => { const r = (await crew('POST', '/shows/r1/sync', { clientId: 'R', since: 0, ops: [{ seq: Date.now() + Math.random(), id: 'x', type: 'chart', patch: { a: 1 } }] })).body; return !r.rejected && r.role === 'editor'; };
+  assert.equal((await crew('POST', '/shows/r1/roles', { name: 'Me', access: 'editor' })).status, 403); assert.equal((await give([dsm], crew)).status, 403); assert.equal((await owner('POST', '/shows/r1/roles', { name: 'X', access: 'owner' })).status, 400);
+  await give([cast, other]); assert.equal(await can(), false); // a role from another show gives nothing here
+  await give([cast, dsm]); assert.equal(await can(), true); assert.equal((await crew('GET', '/shows')).body.shows.find((s) => s.id === 'r1').role, 'editor'); assert.equal((await give([dsm], crew)).status, 403);
+  const t = (await crew('GET', '/shows/r1/members')).body, m = t.members.find((x) => x.id === crewId); assert.equal(m.role, 'viewer'); assert.equal(m.access, 'editor'); assert.deepEqual(m.roles.sort(), [cast, dsm].sort()); assert.deepEqual(t.roles.map((r) => r.name), ['Cast', 'Deputy']);
+  await owner('PUT', `/shows/r1/roles/${dsm}`, { name: 'Deputy', access: 'viewer' }); assert.equal(await can(), false);
+  await owner('PUT', `/shows/r1/roles/${dsm}`, { name: 'Deputy', access: 'editor' }); assert.equal(await can(), true); await owner('DELETE', `/shows/r1/roles/${dsm}`); assert.equal(await can(), false);
+  assert.equal((await owner('DELETE', `/shows/r1/members/${crewId}`)).status, 200);
+});
+
 test('chat reaches teammates only, and profiles stay inside the team', async () => {
   await owner('POST', '/shows', { id: 'c1', title: 'Chatty' });
   const { token } = (await owner('POST', '/shows/c1/invites', { role: 'viewer' })).body, pal = client();

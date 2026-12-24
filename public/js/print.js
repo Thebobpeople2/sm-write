@@ -6,10 +6,10 @@ import { theScript, deptMap } from './script.js';
 import { downloadScript, downloadMarked } from './scriptpdf.js';
 import { Overlay, settle, margins, pageTotal } from './overlay.js';
 import { Layers, useLayers } from './layers.js';
-import { byOrder, byPlace, pageRef, cueLabel, isVisible } from './logic.js';
+import { byOrder, scriptOrder, pageRef, cueLabel, isVisible } from './logic.js';
 
 const root = () => document.getElementById('print');
-async function run(content, landscape, urls = []) {
+export async function run(content, landscape, urls = []) {
   const style = document.createElement('style');
   style.textContent = `@page{size:${landscape ? 'landscape' : 'portrait'};margin:10mm}`;
   document.head.append(style);
@@ -23,7 +23,7 @@ async function run(content, landscape, urls = []) {
 
 export function PrintDialog({ store, onClose }) {
   const [busy, setBusy] = useState(''), depts = deptMap(store), title = store.show.title;
-  const charts = store.list('chart').slice().sort(byOrder), cues = store.list('cue').slice().sort(byPlace), script = theScript(store);
+  const charts = store.list('chart').slice().sort(byOrder), cues = scriptOrder(store.list('cue')), script = theScript(store);
   const [dept, setDept] = useState(''), [hidden, setHidden] = useLayers(store), mg = margins(store.show), total = pageTotal(mg);
   async function go(f) { try { await f(); onClose(); } catch (e) { console.error(e); toast('That could not be printed. ' + (e.message || '')); setBusy(''); } }
 

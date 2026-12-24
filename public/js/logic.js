@@ -48,25 +48,55 @@ export function isVisible(rec, hidden) {
   return !hidden.has(rec.kind === 'note' ? 'note' : rec.dept || 'none');
 }
 
-/** Things the caller says, in order. A cue marked `joined` goes on the same GO as the one above it. */
-export function buildSteps(cues) {
-  const steps = [];
-  for (const c of cues.filter((x) => x.kind !== 'note').sort(byPlace)) {
-    const last = steps[steps.length - 1];
-    if (c.joined && last && last.kind === c.kind) last.cues.push(c);
-    else steps.push({ kind: c.kind, cues: [c] });
+/** Cues in reading order. Marks on the same line go left to right, however unevenly they were drawn. Marks on the
+    same words (one box drawn over another) follow their text, top to bottom, and share a `spot`. */
+export function placeCues(cues) {
+  const lines = [], out = []; let spot = 0;
+  for (const c of cues.slice().sort(byPlace)) {
+    const l = lines.at(-1);
+    if (l && l.page === c.page && c.y - l.y < 0.01) l.cues.push(c); else lines.push({ page: c.page, y: c.y, cues: [c] });
   }
-  return steps;
+  const isBox = (c) => c.shape === 'box' && c.w > 0;
+  const same = (a, b) => {
+    if (a.x == null || b.x == null || isBox(a) !== isBox(b)) return false;
+    if (!isBox(a)) return Math.abs(a.x - b.x) < 0.02;
+    return Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > Math.max(a.w, b.w) / 2;
+  };
+  for (const l of lines) {
+    const spots = [];
+    for (const c of l.cues.sort((a, b) => (a.x ?? 0) - (b.x ?? 0) || byPlace(a, b))) { const s = spots.find((g) => same(g[0], c)); s ? s.push(c) : spots.push([c]); }
+    for (const s of spots) { spot++; s.sort((a, b) => (a.ly ?? a.y) - (b.ly ?? b.y) || byOrder(a, b)); for (const c of s) out.push({ c, spot }); }
+  }
+  return out;
+}
+export const scriptOrder = (cues) => placeCues(cues).map((x) => x.c);
+
+/** Things the caller says, in order. Cues marked on the same words go together on one GO, and so does a cue
+    grouped with the one above it (`joined`). `joined: false` keeps a cue on its own.
+    Scenes come in their own order, each before the cue it was moved to, or else at the top of its first page. */
+export function buildSteps(cues, scenes = []) {
+  const calls = []; let was;
+  for (const { c, spot } of placeCues(cues.filter((x) => x.kind !== 'note'))) {
+    const last = calls.at(-1);
+    if (last && last.kind === c.kind && (c.joined ?? was === spot)) last.cues.push(c); else calls.push({ kind: c.kind, cues: [c] });
+    was = spot;
+  }
+  const out = []; let at = 0;
+  for (const s of scenes.slice().sort(byOrder)) {
+    let i = s.before === 'end' ? calls.length : s.before ? calls.findIndex((x) => x.cues.some((c) => c.id === s.before)) : -1;
+    if (i < 0) { i = s.page ? calls.findIndex((x) => x.cues[0].page >= s.page) : at; if (i < 0) i = calls.length; }
+    while (at < i) out.push(calls[at++]);
+    out.push({ kind: 'scene', cues: [{ id: s.id, kind: 'scene', name: s.name, page: s.page || 0, y: 0, order: s.order, goto: s.page, to: s.endPage }] });
+  }
+  return [...out, ...calls.slice(at)];
 }
 
 /** Deleting the first cue of a joined call must not hand the rest of it to the call before. */
 export function deleteCueOps(cues, id) {
   const next = buildSteps(cues).find((s) => s.cues[0].id === id)?.cues[1];
-  return [{ id, type: 'cue', deleted: true }, ...(next ? [{ id: next.id, type: 'cue', patch: { joined: false } }] : [])];
+  return [{ id, type: 'cue', deleted: true }, ...(next?.joined ? [{ id: next.id, type: 'cue', patch: { joined: false } }] : [])];
 }
 
-/** Calling by scene uses the same machinery: each scene is one step, in list order. */
-export const sceneSteps = (scenes) => scenes.slice().sort(byOrder).map((s) => ({ kind: 'scene', cues: [{ id: s.id, kind: 'scene', name: s.name, page: 0, y: s.order, order: 0, goto: s.page, to: s.endPage }] }));
 /** How long each called scene ran, leaving out breaks. Entries are in time order. */
 export function sceneLengths(entries, endAt) {
   const out = new Map(); let open = null, paused = 0, since = null;
@@ -86,8 +116,11 @@ export function nextStep(steps, at) {
   if (!at) return 0;
   const i = steps.findIndex((s) => s.cues.some((c) => c.id === at.id));
   if (i >= 0) return i + 1;
-  const j = steps.findIndex((s) => byPlace(s.cues[0], { ...at, order: Infinity }) > 0);
-  return j < 0 ? steps.length : j;
+  if (at.kind === 'scene') return Math.min(at.i ?? 0, steps.length);
+  let j = steps.findIndex((s) => s.kind !== 'scene' && byPlace(s.cues[0], { ...at, order: Infinity }) > 0);
+  if (j < 0) j = steps.length;
+  while (at.i != null && j > at.i && steps[j - 1].kind === 'scene') j--; // a scene waiting in between comes first
+  return j;
 }
 
 const num = (n) => String(Math.round(n * 10) / 10);
