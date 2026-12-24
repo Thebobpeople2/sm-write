@@ -1,8 +1,10 @@
 import { openDb } from './db.js';
 import { createApp } from './app.js';
 
-if (process.env.REPLIT_DEPLOYMENT && !process.env.DATABASE_URL) {
-  console.error('No DATABASE_URL. A published Replit app loses files on disk whenever it restarts, so add a PostgreSQL database to this project and publish again.');
+// These hosts lose files on disk at every restart, and the built-in database needs more memory than their small plans have.
+const host = process.env.REPLIT_DEPLOYMENT ? 'Replit' : process.env.RENDER ? 'Render' : null;
+if (host && !process.env.DATABASE_URL && !process.env.DATA_DIR) {
+  console.error(`DATABASE_URL is not set. On ${host}, this app needs a PostgreSQL database: add an environment variable named DATABASE_URL with the database's address, then deploy again.`);
   process.exit(1);
 }
 const port = Number(process.env.PORT) || 3000;
