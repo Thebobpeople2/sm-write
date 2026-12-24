@@ -75,10 +75,10 @@ export async function sampleOps(showId, depts) {
   // Find words on the laid-out page, using the same measurements the text renderer draws with.
   const pages = paginate(TEXT), lh = 0.86 / 46, cw = 0.8 / 72;
   const find = (words) => { for (const [p, lines] of pages.entries()) { const n = lines.findIndex((l) => l.includes(words)); if (n >= 0) return { page: p + 1, x: 0.11 + lines[n].indexOf(words) * cw, y: 0.07 + (n + 0.86) * lh, w: words.length * cw, h: lh * 0.98 }; } };
-  [['THE LAST FERRY', 'end', 'standby', 'LX', '1–2', 'and SND 1'], ['A ferry terminal at dusk.', 'box', 'cue', 'LX', '1', 'Dusk state', c1], ['Gulls, distant.', 'box', 'cue', 'SND', '1', 'Gulls', null, true],
-    ["A ship's horn.", 'box', 'cue', 'SND', '2', 'Horn'], ['The booth light snaps on.', 'box', 'cue', 'LX', '2', 'On the horn', null, true], ['(IVY and SAM run on from stage left, soaked through.)', 'end', 'note', null, '', 'Ivy leads, Sam two steps behind', c2],
-    ['Thunder.', 'box', 'cue', 'SND', '3', 'Thunder'], ['lights flicker and go out.', 'box', 'cue', 'LX', '3', 'Flicker to black'], ['TOBIAS lights a storm lantern', 'box', 'cue', 'LX', '4', 'Lantern special', c3],
-    ['opens the suitcase.', 'box', 'cue', 'LX', '5', 'Suitcase glow, as the lid lifts'], ['Six forty.', 'end', 'standby', 'LX', '6', 'and SND 4'], ['The horn again, very close.', 'box', 'cue', 'SND', '4', 'Horn, close'], ['There.', 'end', 'cue', 'LX', '6', 'Blackout on “There”']]
+  [['THE LAST FERRY', 'end', 'standby', 'LxQ', '1–2', 'and SQ 1'], ['A ferry terminal at dusk.', 'box', 'cue', 'LxQ', '1', 'Dusk state', c1], ['Gulls, distant.', 'box', 'cue', 'SQ', '1', 'Gulls', null, true],
+    ["A ship's horn.", 'box', 'cue', 'SQ', '2', 'Horn'], ['The booth light snaps on.', 'box', 'cue', 'LxQ', '2', 'On the horn', null, true], ['(IVY and SAM run on from stage left, soaked through.)', 'end', 'note', null, '', 'Ivy leads, Sam two steps behind', c2],
+    ['Thunder.', 'box', 'cue', 'SQ', '3', 'Thunder'], ['lights flicker and go out.', 'box', 'cue', 'LxQ', '3', 'Flicker to black'], ['TOBIAS lights a storm lantern', 'box', 'cue', 'LxQ', '4', 'Lantern special', c3],
+    ['opens the suitcase.', 'box', 'cue', 'LxQ', '5', 'Suitcase glow, as the lid lifts'], ['Six forty.', 'end', 'standby', 'LxQ', '6', 'and SQ 4'], ['The horn again, very close.', 'box', 'cue', 'SQ', '4', 'Horn, close'], ['There.', 'end', 'cue', 'LxQ', '6', 'Blackout on “There”']]
     .forEach(([words, shape, kind, d, number, text, chartId, joined], n) => {
       // Search page 2 only for lines that belong there.
       const at = n === 10 ? { ...find('Six forty.'), page: 2, y: 0.07 + (pages[1].findIndex((l) => l.includes('Six forty.')) + 0.86) * lh } : find(words);
@@ -87,5 +87,6 @@ export async function sampleOps(showId, depts) {
   const hl = find('The light is for me.');
   add('mark', { ...hl, y: hl.y - hl.h, kind: 'highlight', color: HIGHLIGHTS[0][1], order: 1 });
   add('mark', { kind: 'text', page: 1, x: 0.6, y: hl.y - 0.03, text: 'Pause for the laugh', size: 18, color: '#c9372c', order: 2 });
+  ops.push({ id: showId, type: 'show', patch: { marginL: 0.25 } }); // this script's text starts too far left to leave room for cues
   return ops;
 }

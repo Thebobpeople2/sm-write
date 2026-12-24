@@ -29,10 +29,12 @@ test('text pages keep every word', () => {
   assert.equal(pages.flat().join('').replace(/\s/g, ''), text.replace(/\s/g, ''));
   assert.deepEqual(pages.at(-1), ['new page']);
 });
-test('margin boxes never overlap when they fit', () => {
-  const r = L.layoutMargin([{ want: 90, h: 20 }, { want: 91, h: 20 }, { want: 92, h: 20 }], 100);
-  assert.ok(r[0].top >= 0 && r[2].top + 20 <= 100);
-  for (let i = 1; i < 3; i++) assert.ok(r[i].top >= r[i - 1].top + 20);
+test('cue labels use the layer code, and plain words without one', () => {
+  const d = new Map([['lx', { code: 'LxQ', name: 'Lights' }], ['o', { code: '', name: 'Other' }]]);
+  assert.equal(L.cueLabel(cue('a', 1, 0, { number: '5 ↑' }), d), 'LxQ 5 ↑');
+  assert.equal(L.cueLabel(cue('a', 1, 0, { number: '5', kind: 'standby' }), d), 'Stby LxQ 5');
+  assert.equal(L.cueLabel(cue('a', 1, 0, { dept: 'o', number: 'Fairy Lx ↑' }), d), 'Fairy Lx ↑');
+  assert.equal(L.cueLabel(cue('a', 1, 0, { dept: 'o' }), d), 'Other');
 });
 test('csv escapes quotes and formulas; positions read correctly', () => {
   assert.equal(L.csv([['a"b', '=1+1', 'x,y']]), `"a""b",'=1+1,"x,y"`);

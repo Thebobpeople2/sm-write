@@ -6,10 +6,11 @@ export const byOrder = (a, b) => (a.order ?? 0) - (b.order ?? 0) || (a.id < b.id
 export const byPlace = (a, b) => (a.page - b.page) || (a.y - b.y) || byOrder(a, b);
 export const between = (a, b) => (a == null && b == null ? 1 : a == null ? b - 1 : b == null ? a + 1 : (a + b) / 2);
 
+/** `code` is what the script shows before the number. The Other layer has none, so its cues are plain words. */
 export const DEFAULT_DEPTS = [
-  { code: 'LX', name: 'Lights', color: '#96600f' }, { code: 'SND', name: 'Sound', color: '#2563c9' },
-  { code: 'FLY', name: 'Fly', color: '#7a45c4' }, { code: 'DECK', name: 'Deck', color: '#a34a1c' },
-  { code: 'SPOT', name: 'Spot', color: '#c02d7a' }, { code: 'VID', name: 'Video', color: '#0f7f86' },
+  { code: 'LxQ', name: 'LxQ', color: '#9b00f0' }, { code: 'SQ', name: 'SQ', color: '#e87400' },
+  { code: 'Props', name: 'Props', color: '#c02d7a' }, { code: 'Rigging', name: 'Rigging', color: '#0f7f86' },
+  { code: '', name: 'Other', color: '#00a800' }, { code: 'Mics', name: 'Mics', color: '#1414d2' },
 ];
 export const COLORS = ['#c9372c', '#d9730d', '#b7791f', '#3f8f3a', '#0f7f86', '#2563c9', '#7a45c4', '#c02d7a', '#5b6770'];
 
@@ -34,8 +35,8 @@ export function suggestNumber(cues, deptId, at) {
 
 export function cueLabel(cue, depts) {
   if (cue.kind === 'note') return 'Blocking';
-  const code = depts.get(cue.dept)?.code || '?';
-  return `${cue.kind === 'standby' ? 'Standby ' : ''}${code}${cue.number ? ' ' + cue.number : ''}`;
+  const d = depts.get(cue.dept), words = [d ? d.code : '?', cue.number].filter(Boolean).join(' ') || d?.name || 'Cue';
+  return cue.kind === 'standby' ? `Stby ${words}` : words;
 }
 
 export const HIGHLIGHTS = [['Yellow', '#ffe14d'], ['Green', '#8fe36b'], ['Blue', '#7fd0ff'], ['Pink', '#ff9ecb'], ['Orange', '#ffb866'], ['Purple', '#c9a6ff']];
@@ -101,16 +102,6 @@ export function paginate(text, cols = 72, rows = 46) {
     if (l !== '\f') pages[pages.length - 1].push(l);
   }
   return pages;
-}
-
-/** Stack margin boxes so none overlap: push down, then back up from the bottom edge. */
-export function layoutMargin(items, height, gap = 4) {
-  const out = items.map((i) => ({ ...i, top: i.want }));
-  let floor = 0;
-  for (const i of out) { i.top = Math.max(i.top, floor); floor = i.top + i.h + gap; }
-  let ceil = height;
-  for (let k = out.length - 1; k >= 0; k--) { out[k].top = Math.max(0, Math.min(out[k].top, ceil - out[k].h)); ceil = out[k].top - gap; }
-  return out;
 }
 
 export const csv = (rows) => rows.map((r) => r.map((v) => {

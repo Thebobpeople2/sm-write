@@ -2,11 +2,11 @@
 
 Stage charts, a prompt script and show calling for a stage management team. It runs in the browser, keeps working offline, and syncs when a connection returns.
 
-- **Script**: import a PDF or paste text, then mark cues, standbys and blocking with a box, an end mark or a dot. Add text at any size and highlight in six colours.
-- **Layers**: hide departments, standbys, blocking, text or highlights, on screen and in print.
+- **Script**: import a PDF or paste text, then mark cues, standbys and blocking with a box or an end mark. The cue text and its marker move separately. Add text at any size, highlight in six colours, and widen the page margins if you need room.
+- **Layers**: click a layer to add a cue on it. Hide departments, standbys, blocking, text or highlights, on screen and in print.
 - **Charts**: place cast and set pieces on a scaled stage over your ground plan. See moves between charts and any performer's track.
 - **Call**: standby and GO with the space bar, show and act clocks, break timing, a run report. Teammates can follow live.
-- **Files**: folders and files for the show. Editors manage them; cast and crew open them with a link and no account. Mark items Team only to keep them off the link.
+- **Files**: folders and files for the show. Editors manage them; cast and crew preview them with a link and no account. Mark items Team only to keep them off the link.
 - **Team**: owners, editors and view-only members, who join by invite link.
 - **Print**: prompt book, charts and cue sheets, or save any of them as a PDF.
 

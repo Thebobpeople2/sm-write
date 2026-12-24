@@ -34,10 +34,10 @@ export function Field({ label, value, onSave, onDraft, area, type = 'text', disa
 export const NumField = ({ onSave, min = -Infinity, max = Infinity, ...p }) => html`<${Field} ...${p} type="number" step="any"
   onSave=${(v) => { const n = parseFloat(v); if (Number.isFinite(n)) onSave(Math.min(max, Math.max(min, n))); }} />`;
 
-export function Modal({ title, onClose, children, wide }) {
+export function Modal({ title, onClose, children, wide, preview }) {
   const ref = useRef();
   useEffect(() => { ref.current.showModal(); }, []);
-  return html`<dialog ref=${ref} class=${wide ? 'wide' : ''} onClose=${onClose} onClick=${(e) => { if (e.target === ref.current) ref.current.close(); }}>
+  return html`<dialog ref=${ref} class=${preview ? 'big-view' : wide ? 'wide' : ''} onClose=${onClose} onClick=${(e) => { if (e.target === ref.current) ref.current.close(); }}>
     <div class="modal"><header><h2>${title}</h2><button class="ghost" aria-label="Close" onClick=${() => ref.current.close()}>✕</button></header>${children}</div></dialog>`;
 }
 export function ask({ title, body, action, danger = true }) {

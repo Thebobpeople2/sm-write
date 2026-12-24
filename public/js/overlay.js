@@ -1,50 +1,82 @@
-// Everything drawn on top of a script page: cue lines and markers, highlights and added text.
+// Everything drawn on top of a script page: cue text, lines and markers, highlights and added text.
 // The screen and the printed prompt book both use this, so they always match.
+// Sizes are in points on a page 612 points wide. Positions are shares of the page: x can go below 0
+// or above 1 into the optional margins.
 import { html } from './ui.js';
-import { cueLabel, layoutMargin, textHeight, TEXT_LINE } from './logic.js';
+import { cueLabel, TEXT_LINE } from './logic.js';
 
-export const NOTE = '#5b6770', STANDBY = '#c9372c';
-export const MARGIN = 0.36; // cue margin, as a share of page width
+export const NOTE = '#5b6770', CUE_SIZE = 11;
+const FONT = 'Arial, Helvetica, sans-serif';
 export const cueColor = (c, depts) => (c.kind === 'note' ? NOTE : depts.get(c.dept)?.color || NOTE);
-export const lineColor = (c, depts) => (c.kind === 'standby' && !c.shape ? STANDBY : cueColor(c, depts));
-export const paperLeft = (W, side) => (side === 'left' ? MARGIN * W : 0);
-export const labelBox = (W, side) => ({ left: side === 'left' ? W * 0.008 : W * 1.012, width: W * (MARGIN - 0.02) });
+export const margins = (show) => ({ l: show.marginL || 0, r: show.marginR || 0 });
+export const pageTotal = (mg) => 1 + mg.l + mg.r;
+/** Where new cue text starts: the left margin, or the page's own white space when there is none. */
+export const homeX = (mg) => (mg.l ? 0.02 - mg.l : mg.r ? 1.02 : 0.03);
+const clamp = (v, a, b) => Math.min(Math.max(a, b), Math.max(a, v));
 
-export function placeLabels(cues, W, h, depts, { title = 20, line = 15, titleChar = 8, lineChar = 6.6, max = 3 } = {}) {
-  const wide = labelBox(W, 'left').width - 14;
-  return layoutMargin(cues.map((c) => {
-    const rows = Math.ceil((cueLabel(c, depts).length + (c.joined ? 2 : 0)) * titleChar / wide) || 1;
-    return { c, want: c.y * h - title * rows + 4, h: 4 + title * rows + Math.min(max, Math.ceil((c.text || '').length * lineChar / wide)) * line, rows, title };
-  }), h);
+let ctx;
+const measured = new Map();
+function textWidth(text) { // for a 1-unit font
+  if (!measured.has(text)) {
+    ctx ||= document.createElement('canvas').getContext('2d'); ctx.font = `100px ${FONT}`;
+    if (measured.size > 4000) measured.clear();
+    measured.set(text, ctx.measureText(text).width / 100);
+  }
+  return measured.get(text);
+}
+/** Cues placed by the old dot marker are shown with an end mark. */
+export const marker = (c) => (c.shape ? c : { ...c, shape: 'end', h: 0.022, y: Math.min(1, c.y + 0.009) });
+export function cueLines(c, depts) {
+  if (c.kind === 'note') return String(c.text || 'Blocking').split('\n');
+  return [cueLabel(c, depts), ...(c.showText && c.text ? c.text.split('\n') : [])];
 }
 
-/** `y` is the line a cue sits on (the bottom of its box or end mark), `h` how far the mark rises above it. */
-export function Overlay({ labels, marks, depts, W, h, side, activeIds, doneIds, selected, grab, ghosted }) {
-  const ox = paperLeft(W, side), left = side === 'left', box = labelBox(W, side), out = left ? box.left + box.width : box.left;
-  const X = (x) => ox + x * W, Y = (y) => y * h, on = (rec, mode) => (grab ? (e) => grab(e, rec, mode) : undefined);
+/** Give every cue on a page a place for its text. Text someone has placed stays put; the rest stacks below its marker. */
+export function settle(cues, depts, mg, ratio) {
+  const taken = [], out = new Map();
+  const size = (c) => { const rows = cueLines(c, depts), fs = (c.size || CUE_SIZE) / 612; return { rows, fs, tw: Math.max(...rows.map(textWidth)) * fs, th: rows.length * fs * TEXT_LINE / ratio }; };
+  const put = (c, lx, ly, s) => { const p = { c: marker(c), lx, ly, ...s }; taken.push(p); out.set(c.id, p); };
+  const fit = (lx, s) => clamp(lx, -mg.l, 1 + mg.r - s.tw);
+  for (const c of cues) if (c.lx != null && c.ly != null) { const s = size(c); put(c, fit(c.lx, s), clamp(c.ly, s.th, 0.998), s); }
+  for (const c of cues) if (!out.has(c.id)) {
+    const s = size(c), lx = fit(c.lx ?? homeX(mg), s), step = s.th * 1.25, start = clamp(marker(c).y, s.th, 0.998);
+    const free = (y) => !taken.some((t) => lx < t.lx + t.tw && t.lx < lx + s.tw && y - s.th < t.ly && t.ly - t.th < y);
+    let ly = start;
+    while (ly <= 0.998 && !free(ly)) ly += step / 4;
+    if (ly > 0.998) { ly = start; while (ly > s.th && !free(ly)) ly -= step / 4; if (ly <= s.th) ly = start; }
+    put(c, lx, ly, s);
+  }
+  return cues.map((c) => out.get(c.id));
+}
+
+export function Overlay({ placed, marks, depts, W, h, mg, activeIds, doneIds, selected, grab, onPick, draft }) {
+  const X = (x) => (mg.l + x) * W, Y = (y) => y * h, on = (rec, mode) => (grab ? (e) => grab(e, rec, mode) : undefined);
   const sizer = (rec, x, y) => grab && selected === rec.id && html`<rect class="sizer" x=${x - 5} y=${y - 5} width="10" height="10" onPointerDown=${on(rec, 'size')} />`;
-  const lines = marks.filter((m) => m.kind === 'highlight'), texts = marks.filter((m) => m.kind === 'text');
-  return html`<svg class=${'overlay' + (grab ? ' live' : '')} viewBox=${`0 0 ${W * (1 + MARGIN)} ${h}`}>
-    ${lines.map((m) => html`<g key=${m.id}><rect data-mark=${m.id} class=${'hl' + (selected === m.id ? ' sel' : '')} x=${X(m.x)} y=${Y(m.y)} width=${m.w * W} height=${m.h * h} fill=${m.color} onPointerDown=${on(m, 'move')} />${sizer(m, X(m.x + m.w), Y(m.y + m.h))}</g>`)}
-    ${labels.map(({ c, top, title, rows }) => {
-      const x = X(c.x ?? 0.9), y = Y(c.y), w = (c.w || 0) * W, mh = (c.h || 0.022) * h, col = lineColor(c, depts), from = top + title * rows + 1;
-      const end = c.shape === 'box' ? (left ? x : x + w) : x, elbow = left ? ox + W * 0.035 : W * 0.985;
-      return html`<g key=${c.id} class=${`lead ${c.shape || 'dot'}${activeIds?.has(c.id) ? ' active' : ''}${doneIds?.has(c.id) ? ' done' : ''}`} stroke=${col}>
-        <path d=${`M${out} ${from} L${elbow} ${y} H${end}`} />
-        ${c.shape === 'box' && html`<rect data-handle=${c.id} class="grip" x=${x} y=${y - mh} width=${w} height=${mh} fill=${col} onPointerDown=${on(c, 'move')} />`}
-        ${c.shape === 'end' && html`<path d=${`M${x} ${y} V${y - mh}`} />`}
-        ${c.shape === 'end' && grab && html`<rect data-handle=${c.id} class="grip clear" x=${x - 8} y=${y - mh - 3} width="16" height=${mh + 6} onPointerDown=${on(c, 'move')} />`}
-        ${!c.shape && html`<circle data-handle=${c.id} class="grip dot" cx=${x} cy=${y} r="6" fill=${cueColor(c, depts)} onPointerDown=${on(c, 'move')} />`}
-        ${c.shape === 'box' && sizer(c, x + w, y)}</g>`;
+  const rowsOf = (rows, x, y, fs) => rows.map((r, i) => html`<tspan x=${x} y=${y + (i + 0.95) * TEXT_LINE * fs - fs * 0.12}>${r || '\u00a0'}</tspan>`);
+  return html`<svg class=${'overlay' + (grab ? ' live' : '')} viewBox=${`0 0 ${W * pageTotal(mg)} ${h}`} font-family=${FONT}>
+    ${marks.filter((m) => m.kind === 'highlight').map((m) => { const x = clamp(m.x, -mg.l, 1 + mg.r - m.w); return html`<g key=${m.id}><rect data-mark=${m.id} class=${'hl' + (selected === m.id ? ' sel' : '')} x=${X(x)} y=${Y(m.y)} width=${m.w * W} height=${m.h * h} fill=${m.color} onPointerDown=${on(m, 'move')} />${sizer(m, X(x + m.w), Y(m.y + m.h))}</g>`; })}
+    ${placed.map(({ c, lx, ly, rows, fs, tw, th }) => {
+      const col = cueColor(c, depts), box = c.shape === 'box', mw = box ? (c.w || 0.2) * W : 0, mh = (c.h || 0.022) * h, mx = X(c.x ?? 0.9), my = Y(c.y);
+      const x = X(lx), y = Y(ly), w = tw * W, leftSide = x + w / 2 <= mx + mw / 2;
+      // A short rule under the text, then a straight line to the near corner of the marker.
+      const end = leftSide ? mx : mx + mw, rule = leftSide ? x + Math.max(w, Math.min(0.14 * W, end - x)) : x;
+      const path = leftSide ? `M${x} ${y} H${rule} L${end} ${my}` : `M${x + w} ${y} H${x} L${end} ${my}`;
+      const cls = `lead${selected === c.id ? ' sel' : ''}${activeIds?.has(c.id) ? ' active' : ''}${doneIds?.has(c.id) ? ' done' : ''}`;
+      return html`<g key=${c.id} class=${cls} stroke=${col}>
+        <path d=${path} />
+        ${box ? html`<rect data-marker=${c.id} class="grip" x=${mx} y=${my - mh} width=${mw} height=${mh} onPointerDown=${on(c, 'move')} />`
+        : html`<path d=${`M${mx} ${my} V${my - mh}`} /><rect data-marker=${c.id} class="grip clear" x=${mx - 9} y=${my - mh - 3} width="18" height=${mh + 6} onPointerDown=${on(c, 'move')} />`}
+        ${box && sizer(c, mx + mw, my)}
+        <g class="label" data-cue=${c.id} onPointerDown=${on(c, 'label')} onClick=${() => onPick?.(c)}>
+          <rect class="label-hit" x=${x - 3} y=${y - th * h - 1} width=${w + 6} height=${th * h + 2} />
+          <text fill=${col} font-size=${fs * W}>${rowsOf(rows, x, y - th * h, fs * W)}</text></g></g>`;
     })}
-    ${texts.map((m) => {
-      const fs = ((m.size || 14) / 612) * W, rows = String(m.text || '').split('\n'), wide = Math.max(1, ...rows.map((r) => r.length)) * fs * 0.52, tall = textHeight(m, h / W) * h;
+    ${marks.filter((m) => m.kind === 'text').map((m) => {
+      const fs = ((m.size || 14) / 612) * W, rows = String(m.text || '').split('\n'), w = Math.max(fs * 0.5, ...rows.map((r) => textWidth(r) * fs)), tall = rows.length * fs * TEXT_LINE, x = X(clamp(m.x, -mg.l, 1 + mg.r - 0.02));
       return html`<g key=${m.id} data-mark=${m.id} class=${'txt' + (selected === m.id ? ' sel' : '')} onPointerDown=${on(m, 'move')}>
-        ${grab && html`<rect class="txt-hit" x=${X(m.x) - 3} y=${Y(m.y)} width=${wide + 6} height=${tall} />`}
-        <text font-size=${fs} fill=${m.color}>${rows.map((r, i) => html`<tspan x=${X(m.x)} y=${Y(m.y) + (i + 0.95) * TEXT_LINE * fs - fs * 0.12}>${r || '\u00a0'}</tspan>`)}</text>${sizer(m, X(m.x) + wide + 3, Y(m.y) + tall)}</g>`;
+        <rect class="txt-hit" x=${x - 3} y=${Y(m.y)} width=${w + 6} height=${tall} />
+        <text font-size=${fs} fill=${m.color}>${rowsOf(rows, x, Y(m.y), fs)}</text>${sizer(m, x + w + 3, Y(m.y) + tall)}</g>`;
     })}
-    ${ghosted && (ghosted.line
-      ? html`<path class="draft" stroke=${ghosted.color} d=${`M${X(ghosted.x)} ${Y(ghosted.y)} h${ghosted.w * W}`} />`
-      : html`<rect class="draft" stroke=${ghosted.color} fill=${ghosted.color} x=${X(ghosted.x)} y=${Y(ghosted.y)} width=${ghosted.w * W} height=${ghosted.h * h} />`)}
+    ${draft && html`<rect class="draft" stroke=${draft.color} fill=${draft.color} fill-opacity=${draft.solid ? 0.4 : 0} x=${X(draft.x)} y=${Y(draft.y)} width=${draft.w * W} height=${draft.h * h} />`}
   </svg>`;
 }

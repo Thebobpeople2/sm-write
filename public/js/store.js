@@ -158,9 +158,13 @@ class ShowStore {
   }
   flush() { return this.writes; }
 
-  async sync() {
-    if (this.syncing) { this.again = true; return; }
-    this.syncing = true;
+  /** Resolves once everything queued so far has been sent, or the attempt has failed. */
+  sync() {
+    if (this.syncing) this.again = true;
+    else this.syncing = this.runSync().finally(() => { this.syncing = null; });
+    return this.syncing;
+  }
+  async runSync() {
     try {
       do { this.again = false; await this.flush(); await locked(this.id, () => this.syncOnce()); } while (this.again);
       if (!this.storageFailed) this.setStatus('saved');
@@ -169,7 +173,7 @@ class ShowStore {
       else if (e.status === 401) this.setStatus('signedout');
       else if (e.status === 0 || e.status >= 500) this.setStatus('offline');
       else { console.error(e); this.setStatus('error', e.message); }
-    } finally { this.syncing = false; }
+    }
   }
   async syncOnce() {
     let meta = await get('shows', this.id);

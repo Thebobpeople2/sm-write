@@ -2,8 +2,8 @@ import { html, render, useState, useEffect, Modal, toast } from './ui.js';
 import { getFile } from './store.js';
 import { loadScript } from './doc.js';
 import { Stage } from './stage.js';
-import { theScript, deptMap, marginSide } from './script.js';
-import { Overlay, placeLabels, labelBox, paperLeft, cueColor, MARGIN, STANDBY } from './overlay.js';
+import { theScript, deptMap } from './script.js';
+import { Overlay, settle, margins, pageTotal } from './overlay.js';
 import { Layers, useLayers } from './layers.js';
 import { byOrder, byPlace, cueLabel, isVisible } from './logic.js';
 
@@ -23,7 +23,7 @@ async function run(content, landscape, urls = []) {
 export function PrintDialog({ store, onClose }) {
   const [busy, setBusy] = useState(''), depts = deptMap(store), title = store.show.title;
   const charts = store.list('chart').slice().sort(byOrder), cues = store.list('cue').slice().sort(byPlace), script = theScript(store);
-  const [dept, setDept] = useState(''), [hidden, setHidden] = useLayers(store), side = marginSide(store);
+  const [dept, setDept] = useState(''), [hidden, setHidden] = useLayers(store), mg = margins(store.show), total = pageTotal(mg);
   async function go(f) { try { await f(); onClose(); } catch (e) { console.error(e); toast('That could not be printed. ' + (e.message || '')); setBusy(''); } }
 
   const printCharts = () => go(async () => {
@@ -42,11 +42,9 @@ export function PrintDialog({ store, onClose }) {
       const c = document.createElement('canvas'); await doc.draw(n, c, 1200);
       const u = URL.createObjectURL(await new Promise((ok) => c.toBlob(ok, 'image/jpeg', 0.85))); urls.push(u);
       const W = 1000, h = W * doc.ratios[n - 1];
-      const labels = placeLabels(cues.filter((q) => q.page === n && isVisible(q, hidden)), W, h, depts, { title: 24, line: 17, titleChar: 9, lineChar: 7.2, max: 5 }), at = labelBox(W, side), total = W * (1 + MARGIN);
-      const marks = store.list('mark').filter((m) => m.page === n && isVisible(m, hidden)).sort(byOrder);
-      pages.push(html`<section class="sheet book-sheet"><div class="book-page" style=${{ aspectRatio: `${1 + MARGIN} / ${doc.ratios[n - 1]}` }}><img src=${u} style=${{ left: 100 * paperLeft(W, side) / total + '%', width: 100 / (1 + MARGIN) + '%' }} />
-        <${Overlay} ...${{ labels, marks, depts, W, h, side }} />
-        <svg viewBox=${`0 0 ${total} ${h}`}>${labels.map(({ c: q, top, h: bh }) => html`<foreignObject x=${at.left} y=${top} width=${at.width} height=${bh}><div class="book-cue" style=${{ borderColor: q.kind === 'standby' ? STANDBY : cueColor(q, depts) }}><b>${q.joined ? '+ ' : ''}${cueLabel(q, depts)}</b>${q.text && html`<div>${q.text}</div>`}</div></foreignObject>`)}</svg></div></section>`);
+      const placed = settle(cues.filter((q) => q.page === n && isVisible(q, hidden)), depts, mg, doc.ratios[n - 1]), marks = store.list('mark').filter((m) => m.page === n && isVisible(m, hidden)).sort(byOrder);
+      pages.push(html`<section class="sheet book-sheet"><div class="book-page" style=${{ aspectRatio: `${total} / ${doc.ratios[n - 1]}` }}><img src=${u} style=${{ left: 100 * mg.l / total + '%', width: 100 / total + '%' }} />
+        <${Overlay} ...${{ placed, marks, depts, W, h, mg }} /></div></section>`);
     }
     await run(html`${pages}`, false, urls);
   });

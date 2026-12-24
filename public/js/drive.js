@@ -1,7 +1,8 @@
 // Shared files: folders the team fills, and a page the cast can open with a link and no account.
-import { html, useState, useEffect, useStore, Field, Modal, ask, toast } from './ui.js';
+import { html, useState, useEffect, useRef, useStore, Field, Modal, ask, toast } from './ui.js';
 import { api, ApiError } from './store.js';
 import { LinkBox } from './team.js';
+import { openPdf, drawPdfPage } from './doc.js';
 import { uid } from './logic.js';
 
 const MAX = 40e6;
@@ -10,12 +11,49 @@ const byName = (a, b) => (a.type === b.type ? (a.name || '').localeCompare(b.nam
 const kind = (f) => { const e = /\.([a-z0-9]{1,5})$/i.exec(f.name || '')?.[1]; return e ? e.toUpperCase() : 'FILE'; };
 function trail(items, id) { const out = [], by = new Map(items.map((i) => [i.id, i])); for (let x = by.get(id); x && !out.includes(x); x = by.get(x.parent)) out.unshift(x); return out; }
 
-function Browser({ root, items, at, setAt, href, extra, tools }) {
+function Browser({ root, items, at, setAt, href, extra, tools, ready }) {
+  const [view, setView] = useState(null);
   const here = items.filter((i) => (i.parent || null) === (at || null)).sort(byName);
   return html`<div class="drive-head"><nav class="crumbs" aria-label="Folder"><button onClick=${() => setAt(null)}>${root}</button>${trail(items, at).map((f) => html`<span>/</span><button onClick=${() => setAt(f.id)}>${f.name}</button>`)}</nav>${tools}</div>
     ${here.length ? html`<ul class="files">${here.map((f) => html`<li key=${f.id}>${f.type === 'folder' ? html`<button class="open" onClick=${() => setAt(f.id)}><b class="kind folder">Folder</b><span>${f.name}</span></button>`
-      : html`<a class="open" href=${href(f)} target="_blank" rel="noopener"><b class="kind">${kind(f)}</b><span>${f.name}</span></a><small>${sizeText(f.size)}</small><a href=${href(f) + '?download'} aria-label=${'Download ' + f.name}>Download</a>`}${extra?.(f)}</li>`)}</ul>`
-    : html`<div class="empty"><p>${at ? 'This folder is empty.' : 'No files here yet.'}</p></div>`}`;
+      : html`<button class="open" onClick=${async () => { await ready?.(); setView(f); }}><b class="kind">${kind(f)}</b><span>${f.name}</span></button><small>${sizeText(f.size)}</small><a href=${href(f) + '?download'} aria-label=${'Download ' + f.name}>Download</a>`}${extra?.(f)}</li>`)}</ul>`
+    : html`<div class="empty"><p>${at ? 'This folder is empty.' : 'No files here yet.'}</p></div>`}
+    ${view && html`<${Preview} file=${view} url=${href(view)} onClose=${() => setView(null)} />`}`;
+}
+
+/** What the browser can show, going by the type the server will send, then the file's ending. */
+function viewer(f) {
+  const t = f.mime || '', e = kind(f);
+  if (t === 'application/pdf') return 'pdf';
+  if (/^image\/(png|jpeg|gif|webp)$/.test(t)) return 'image';
+  if (/^audio\//.test(t)) return 'audio';
+  if (/^video\//.test(t)) return 'video';
+  if (/^text\//.test(t) || ['TXT', 'MD', 'CSV'].includes(e)) return f.size < 2e6 ? 'text' : null;
+  return null;
+}
+function Preview({ file, url, onClose }) {
+  const how = viewer(file), [text, setText] = useState(null), [err, setErr] = useState(''), [loading, setLoading] = useState(how === 'pdf' || how === 'text'), pages = useRef();
+  useEffect(() => {
+    if (how !== 'pdf' && how !== 'text') return;
+    let live = true, pdf, io;
+    (async () => {
+      try {
+        const blob = await api('GET', url.replace(/^\/api/, ''), null, { raw: true });
+        if (how === 'text') { const t = await blob.text(); if (live) setText(t); } else {
+          pdf = await openPdf(blob);
+          // Lay out every page, but draw each one only as it is scrolled to.
+          io = new IntersectionObserver((es) => es.filter((x) => x.isIntersecting).forEach(async ({ target }) => { io.unobserve(target); try { await drawPdfPage(await pdf.getPage(Number(target.dataset.n)), target, Math.round(target.clientWidth * Math.min(2, devicePixelRatio || 1))); } catch (e) { if (live) console.error(e); } }), { root: pages.current, rootMargin: '600px' });
+          for (let n = 1; n <= pdf.numPages && live; n++) { const v = (await pdf.getPage(n)).getViewport({ scale: 1 }), c = document.createElement('canvas'); c.dataset.n = n; c.style.aspectRatio = `${v.width} / ${v.height}`; pages.current?.append(c); io.observe(c); }
+        }
+      } catch (e) { if (live) setErr(e.message); }
+      if (live) setLoading(false);
+    })();
+    return () => { live = false; io?.disconnect(); pdf?.loadingTask?.destroy(); };
+  }, [file.id]);
+  const failed = () => setErr("This file couldn't be shown here.");
+  return html`<${Modal} title=${file.name} preview onClose=${onClose}>
+    <div class=${'preview ' + (err ? 'none' : how || 'none')} ref=${pages}>${err ? html`<p>${err}</p>` : how === 'image' ? html`<img src=${url} alt=${file.name} onError=${failed} />` : how === 'audio' ? html`<audio controls src=${url} onError=${failed}></audio>` : how === 'video' ? html`<video controls src=${url} onError=${failed}></video>` : how === 'text' ? html`<pre>${text}</pre>` : !how && html`<p>There's no preview for this kind of file. Download it to open it.</p>`}${loading && !err && html`<p>Loading…</p>`}</div>
+    <footer>${how && html`<a class="button" href=${url} target="_blank" rel="noopener">Open in a new tab</a>`}<a class="button primary" href=${url + '?download'}>Download</a></footer><//>`;
 }
 
 export function PublicFiles({ token }) {
@@ -67,7 +105,7 @@ export function Drive({ store }) {
   const hiddenBy = (f) => trail(items, f.id).find((x) => x.teamOnly);
   const cur = editing && items.find((x) => x.id === editing), banned = cur?.type === 'folder' ? new Set([cur.id, ...inside(cur.id).map((x) => x.id)]) : new Set();
   return html`<div class=${'drive' + (over ? ' over' : '')} onDragOver=${(e) => { if (edit) { e.preventDefault(); setOver(true); } }} onDragLeave=${(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(false); }} onDrop=${(e) => { e.preventDefault(); setOver(false); if (edit && e.dataTransfer.files.length) upload([...e.dataTransfer.files]); }}>
-    <${Browser} root="Files" items=${items} at=${at} setAt=${setAt} href=${(f) => `/api/shows/${store.id}/drive/${f.id}`}
+    <${Browser} root="Files" ready=${() => (store.status.state === 'saved' ? null : store.sync())} items=${items} at=${at} setAt=${setAt} href=${(f) => `/api/shows/${store.id}/drive/${f.id}`}
       extra=${(f) => html`${hiddenBy(f) && html`<span class="tag">Team only</span>`}${edit && html`<button class="ghost" aria-label=${'Edit ' + f.name} onClick=${() => setEditing(f.id)}>Edit</button>`}`}
       tools=${edit && html`<button onClick=${() => { setName(''); setNaming(true); }}>New folder</button><button class="primary" disabled=${!!busy} onClick=${choose}>Upload files</button>`} />
     ${busy ? html`<p class="hint" role="status">${busy}</p>` : edit && html`<p class="hint">Drop files here to upload them. Up to 40 MB each. ${total ? `This show uses ${sizeText(total)}.` : ''}</p>`}

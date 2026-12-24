@@ -1,12 +1,12 @@
 import { html, useState, useRef, useEffect, useMemo, useStore, useKeys, ask, download } from './ui.js';
 import { getClientId } from './store.js';
 import { Stage, useFileUrl } from './stage.js';
-import { Page, useDoc, usePageWidth, deptMap, marginSide } from './script.js';
-import { cueColor } from './overlay.js';
+import { Page, useDoc, usePageWidth, deptMap } from './script.js';
+import { cueColor, margins, pageTotal } from './overlay.js';
 import { uid, byPlace, byOrder, buildSteps, nextStep, cueLabel, clock, csv } from './logic.js';
 
 const entries = (run) => Object.keys(run).filter((k) => k.startsWith('t:') && run[k]).map((k) => ({ key: k, at: Number(k.slice(2)), ...run[k] })).sort((a, b) => a.at - b.at);
-const stepLabel = (s, depts) => s.cues.map((c, i) => (i && c.kind === 'standby' ? cueLabel(c, depts).replace('Standby ', '') : cueLabel(c, depts))).join(', ');
+const stepLabel = (s, depts) => s.cues.map((c, i) => (i && c.kind === 'standby' ? cueLabel(c, depts).replace('Stby ', '') : cueLabel(c, depts))).join(', ');
 const time = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
 
 export function Call({ store, user }) {
@@ -59,7 +59,7 @@ export function Call({ store, user }) {
     if (e.key === 'Backspace' || e.key === 'ArrowLeft') { e.preventDefault(); if (!e.repeat) back(); }
   });
 
-  const scroller = useRef(), width = usePageWidth(scroller, 1, [!!doc, !!run]);
+  const scroller = useRef(), width = usePageWidth(scroller, pageTotal(margins(store.show)), 1, [!!doc, !!run]);
   const activeIds = useMemo(() => new Set(step?.cues.map((c) => c.id)), [step?.cues.map((c) => c.id).join()]);
   const doneIds = new Set(steps.slice(0, pos).flatMap((s) => s.cues.map((c) => c.id)));
   const target = step?.cues[0];
@@ -82,7 +82,7 @@ export function Call({ store, user }) {
   }
   const now = Date.now(), last = steps[pos - 1];
   return html`<div class=${'call' + (dim ? ' dim' : '')}>
-    <section class="call-script">${doc ? html`<div class="pages" ref=${scroller}>${width > 0 && doc.ratios.map((_, i) => html`<${Page} key=${script.fileId + i} doc=${doc} n=${i + 1} width=${width} side=${marginSide(store)} depts=${depts} cues=${cues.filter((c) => c.page === i + 1)} marks=${store.list('mark').filter((m) => m.page === i + 1)} activeIds=${activeIds} doneIds=${doneIds} />`)}</div>`
+    <section class="call-script">${doc ? html`<div class="pages" ref=${scroller}>${width > 0 && doc.ratios.map((_, i) => html`<${Page} key=${script.fileId + i} doc=${doc} n=${i + 1} width=${width} mg=${margins(store.show)} depts=${depts} cues=${cues.filter((c) => c.page === i + 1)} marks=${store.list('mark').filter((m) => m.page === i + 1)} activeIds=${activeIds} doneIds=${doneIds} />`)}</div>`
     : html`<div class="empty"><p>${error || (script ? 'Opening the script…' : 'No script in this show. Call from the list.')}</p></div>`}</section>
     <aside class="caller">
       <div class="clocks"><div><span>Show</span><b>${clock(now - run.startedAt)}</b></div><div><span>${run.breakAt ? 'Break' : run.actAt ? 'This act' : 'Act'}</span><b class=${run.breakAt ? 'brk' : ''}>${clock(now - (run.breakAt || run.actAt || run.startedAt))}</b></div><div><span>Time</span><b>${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</b></div></div>
@@ -90,7 +90,7 @@ export function Call({ store, user }) {
       <div class="last">${last ? html`Last: ${stepLabel(last, depts)}` : 'Nothing called yet'}</div>
       <div class=${'next ' + (step?.kind || 'over')} aria-live="polite">${step ? html`<div class="what">${stepLabel(step, depts)}</div><div class="desc">${step.cues.map((c) => c.text).filter(Boolean).join(' / ')}</div>` : html`<div class="what">End of cues</div>`}</div>
       ${mine && html`<div class="go-row"><button class="undo" disabled=${!pos || !!run.breakAt} onClick=${back}>Back</button><button class=${'go ' + (step?.kind || '')} disabled=${!step || !!run.breakAt} onClick=${advance}>${run.breakAt ? 'On break' : step?.kind === 'standby' ? 'STANDBY' : 'GO'}</button></div>`}
-      <ol class="upcoming" ref=${nowRef}>${steps.map((s, i) => html`<li key=${s.cues[0].id} class=${`${s.kind}${i === pos ? ' now' : ''}${i < pos ? ' past' : ''}`}><button disabled=${!mine} title="Make this the next call" onClick=${() => jumpTo(i)} style=${{ '--c': cueColor(s.cues[0], depts) }}><b>${stepLabel(s, depts)}</b><span>${s.cues.map((c) => c.text).filter(Boolean).join(' / ')}</span></button></li>`)}</ol>
+      <ol class="upcoming" ref=${nowRef}>${steps.map((s, i) => html`<li key=${s.cues[0].id} class=${`${s.kind}${i === pos ? ' now' : ''}${i < pos ? ' past' : ''}`}><button disabled=${!mine} title="Make this the next call" onClick=${() => jumpTo(i)} style=${{ '--c': cueColor(s.cues[0], depts) }}><i style=${{ background: 'var(--c)' }}></i><b>${stepLabel(s, depts)}</b><span>${s.cues.map((c) => c.text).filter(Boolean).join(' / ')}</span></button></li>`)}</ol>
       ${chart && showChart && html`<div class="mini"><${Stage} store=${store} chart=${chart} planUrl=${planUrl} /><span>${store.list('chart').slice().sort(byOrder).findIndex((c) => c.id === chart.id) + 1}. ${chart.name}</span></div>`}
       <div class="call-foot">${mine && html`<button onClick=${toggleBreak}>${run.breakAt ? 'Resume show' : 'Start break'}</button>`}${chart && html`<button onClick=${() => setShowChart(!showChart)}>${showChart ? 'Hide chart' : 'Show chart'}</button>`}${doc && html`<button onClick=${() => setDim(!dim)}>${dim ? 'White pages' : 'Dark pages'}</button>`}${mine && html`<button class="danger-text" onClick=${end}>End run</button>`}</div>
     </aside></div>`;
