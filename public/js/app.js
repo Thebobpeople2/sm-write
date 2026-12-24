@@ -1,0 +1,153 @@
+import { html, render, useState, useEffect, useStore, Field, Modal, ask, toast, pickFile } from './ui.js';
+import { api, openLocal, wipeLocal, localShows, refreshShowList, createShow, openShow, closeAll, unsyncedCount } from './store.js';
+import { Charts } from './charts.js';
+import { Script } from './script.js';
+import { Call } from './call.js';
+import { Team, ROLE, restore } from './team.js';
+import { PrintDialog } from './print.js';
+import { sampleOps } from './sample.js';
+import { uid, DEFAULT_DEPTS } from './logic.js';
+
+const go = (h) => { location.hash = h; };
+const saved = () => { try { return JSON.parse(localStorage.getItem('pc-user')); } catch { return null; } };
+function useRoute() {
+  const read = () => location.hash.replace(/^#\/?/, '').split('/'), [r, set] = useState(read());
+  useEffect(() => { const f = () => set(read()); addEventListener('hashchange', f); return () => removeEventListener('hashchange', f); }, []);
+  return r;
+}
+
+function Account({ mode, onDone, token, invite, onSwitch }) {
+  const [f, setF] = useState({ email: '', name: '', password: '' }), [err, setErr] = useState(''), [busy, setBusy] = useState(false);
+  const make = mode === 'setup' || mode === 'join', input = (k, label, type, auto) => html`<label class="field"><span>${label}</span><input required type=${type} autocomplete=${auto} minlength=${k === 'password' && mode !== 'login' ? 8 : undefined} value=${f[k]} onInput=${(e) => setF({ ...f, [k]: e.target.value })} /></label>`;
+  async function submit(e) {
+    e.preventDefault(); setBusy(true); setErr('');
+    try {
+      const url = { setup: '/setup', login: '/login', join: '/invite/' + token, reset: '/reset/' + token }[mode];
+      await onDone(await api('POST', url, f));
+    } catch (x) { setErr(x.message); setBusy(false); }
+  }
+  return html`<main class="door"><form onSubmit=${submit}><img src="/icon.svg" alt="" width="44" height="44" />
+    <h1>${{ setup: 'Set up Prompt Corner', login: 'Prompt Corner', join: `Join ${invite?.title}`, reset: 'Choose a new password' }[mode]}</h1>
+    <p>${{ setup: 'You are the first person here, so this account becomes the site admin. Everyone else joins by invite link.', login: 'Sign in to open your shows.', join: `You've been invited as ${invite?.role === 'editor' ? 'an editor' : 'a viewer'}. Create an account to continue.`, reset: 'You will be signed in with it straight away.' }[mode]}</p>
+    ${make && input('name', 'Your name', 'text', 'name')}${mode !== 'reset' && input('email', 'Email', 'email', 'email')}${input('password', mode === 'login' ? 'Password' : 'Password (at least 8 characters)', 'password', mode === 'login' ? 'current-password' : 'new-password')}
+    ${err && html`<p class="error" role="alert">${err}</p>`}<button class="primary big" disabled=${busy}>${{ setup: 'Create admin account', login: 'Sign in', join: 'Create account and join', reset: 'Save password' }[mode]}</button>
+    ${mode === 'join' && html`<button type="button" class="ghost" onClick=${onSwitch}>I already have an account</button>`}
+    ${mode === 'login' && html`<p class="hint">Forgot your password? Ask your site admin for a reset link.</p>`}</form></main>`;
+}
+
+function Home({ user, signOut, signedOut, signIn }) {
+  const [shows, setShows] = useState(null), [offline, setOffline] = useState(false), [making, setMaking] = useState(false), [title, setTitle] = useState('');
+  const load = async () => setShows((await localShows()).sort((a, b) => (a.sort ?? -1) - (b.sort ?? -1)));
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      await load();
+      try {
+        await refreshShowList(); if (!live) return; setOffline(false); await load();
+        // Bring every show up to date on this device, so any of them opens without a connection.
+        for (const s of await localShows()) { if (!live) return; await (await openShow(s.id))?.sync(); }
+        if (live) await load();
+      } catch (e) { if (live) { if (e.status === 401) signIn(); else setOffline(true); } }
+    })();
+    return () => { live = false; };
+  }, [signedOut]);
+  const depts = () => DEFAULT_DEPTS.map((d, i) => ({ id: uid(), type: 'dept', patch: { ...d, order: i + 1 } }));
+  async function create(e) { e.preventDefault(); if (!title.trim()) return; const s = await createShow(title.trim(), depts); s.sync(); go(`/show/${s.id}/script`); }
+  async function sample() { const d = depts(), s = await createShow('The Last Ferry (example)', () => d); s.mutate(await sampleOps(s.id, d.map((x) => ({ id: x.id, code: x.patch.code }))), { undo: false }); await s.flush(); s.sync(); go(`/show/${s.id}/script`); }
+  async function bring() { const f = await pickFile('.promptcorner,application/json'); if (!f) return; try { const s = await restore(f); s.sync(); go(`/show/${s.id}/script`); } catch (e) { toast(e.message); } }
+  return html`<div class="home"><header class="bar"><img src="/icon.svg" alt="" width="26" height="26" /><b class="grow">Prompt Corner</b><span>${user.name}</span><button class="ghost" onClick=${signOut}>Sign out</button></header>
+    ${signedOut && html`<div class="banner">You've been signed out. Your work is still on this device. <button onClick=${signIn}>Sign in to sync</button></div>`}
+    <main><div class="home-head"><h1>Shows</h1><button onClick=${bring}>Restore a backup</button><button class="primary" onClick=${() => setMaking(true)}>New show</button></div>
+    ${offline && html`<p class="hint">You're offline. These shows are stored on this device and will sync when you reconnect.</p>`}
+    ${shows && (shows.length ? html`<ul class="shows">${shows.map((s) => html`<li key=${s.id}><a href=${`#/show/${s.id}/script`}><b>${s.title}</b><span>${ROLE[s.role]}</span></a></li>`)}</ul>` : html`<div class="empty"><h2>Start your first show</h2><p>Or open the example: a two-page scene with cues and charts already in place.</p><div class="row"><button class="primary" onClick=${() => setMaking(true)}>New show</button><button onClick=${sample}>Open the example</button></div></div>`)}
+    ${shows?.length > 0 && html`<button class="ghost" onClick=${sample}>Add the example show</button>`}</main>
+    ${making && html`<${Modal} title="New show" onClose=${() => setMaking(false)}><form onSubmit=${create}><label class="field"><span>Title</span><input autofocus required maxlength="120" value=${title} onInput=${(e) => setTitle(e.target.value)} /></label><footer><button class="primary">Create show</button></footer></form><//>`}</div>`;
+}
+
+const STATUS = { saved: 'Saved', saving: 'Saving…', offline: 'Offline. Saved on this device', signedout: 'Signed out. Saved on this device' };
+function ShowPage({ id, tab, chartId, user, signIn }) {
+  const [store, setStore] = useState(undefined);
+  useEffect(() => { let live = true; (async () => { let s = await openShow(id); if (!s) { await refreshShowList().catch(() => {}); s = await openShow(id); } if (live) setStore(s); })(); return () => { live = false; }; }, [id]);
+  if (store === undefined) return null;
+  if (!store) return html`<div class="empty"><h2>This show isn't on this device</h2><p>It may have been deleted, or you may need a connection to open it the first time.</p><a href="#/">Back to shows</a></div>`;
+  return html`<${Loaded} key=${id} ...${{ store, tab, chartId, user, signIn }} />`;
+}
+function Loaded({ store, tab, chartId, user, signIn }) {
+  useStore(store);
+  const [printing, setPrinting] = useState(false), [chart, setChart] = useState(null);
+  useEffect(() => {
+    const f = () => { if (document.visibilityState === 'visible' && store.status.state !== 'signedout') store.sync(); };
+    store.sync(); const t = setInterval(f, 4000);
+    addEventListener('online', f); addEventListener('focus', f);
+    return () => { clearInterval(t); removeEventListener('online', f); removeEventListener('focus', f); };
+  }, [store]);
+  useEffect(() => {
+    const f = (e) => {
+      if (!(e.ctrlKey || e.metaKey) || /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) return;
+      const k = e.key.toLowerCase();
+      if (k === 'z') { e.preventDefault(); e.shiftKey ? store.redo() : store.undo(); } else if (k === 'y') { e.preventDefault(); store.redo(); }
+    };
+    addEventListener('keydown', f); return () => removeEventListener('keydown', f);
+  }, [store]);
+  useEffect(() => { document.title = `${store.show.title} · Prompt Corner`; return () => { document.title = 'Prompt Corner'; }; }, [store.show.title]);
+  if (store.gone) return html`<div class="empty"><h2>You no longer have access to this show</h2><p>It was deleted, or an owner removed you.</p><a href="#/">Back to shows</a></div>`;
+  const st = store.status, base = `#/show/${store.id}/`, tabs = [['script', 'Script'], ['charts', 'Charts'], ['call', 'Call'], ['team', 'Team']];
+  return html`<div class=${'show tab-' + tab}><header class="bar"><a class="home-link" href="#/" aria-label="All shows"><img src="/icon.svg" alt="" width="26" height="26" /></a><b class="title">${store.show.title}</b>
+    <nav>${tabs.map(([k, l]) => html`<a href=${base + k} aria-current=${tab === k ? 'page' : undefined}>${l}</a>`)}</nav>
+    <span class=${'status ' + st.state} role="status" title=${st.error || ''}>${st.state === 'error' ? st.error : STATUS[st.state]}</span>
+    ${st.state === 'signedout' && html`<button onClick=${signIn}>Sign in</button>`}
+    ${store.canEdit ? html`<button class="ghost" title="Undo (Ctrl+Z)" disabled=${!store.undoStack.length} onClick=${() => store.undo()}>Undo</button><button class="ghost" title="Redo (Ctrl+Shift+Z)" disabled=${!store.redoStack.length} onClick=${() => store.redo()}>Redo</button>` : html`<span class="tag">View only</span>`}
+    <button class="ghost" onClick=${() => setPrinting(true)}>Print</button></header>
+    ${tab === 'charts' ? html`<${Charts} store=${store} chartId=${chart} setChartId=${setChart} />` : tab === 'call' ? html`<${Call} store=${store} user=${user} />` : tab === 'team' ? html`<${Team} store=${store} user=${user} leave=${() => go('/')} />`
+    : html`<${Script} store=${store} openChart=${(c) => { setChart(c); go(`/show/${store.id}/charts`); }} />`}
+    ${printing && html`<${PrintDialog} store=${store} onClose=${() => setPrinting(false)} />`}</div>`;
+}
+
+function App() {
+  const route = useRoute(), [st, setSt] = useState({ phase: 'boot' });
+  async function enter(user, showId) {
+    const old = saved();
+    if (old && old.id !== user.id) closeAll();
+    localStorage.setItem('pc-user', JSON.stringify(user));
+    await openLocal(user.id);
+    setSt({ phase: 'in', user });
+    if (showId) { await refreshShowList().catch(() => {}); go(`/show/${showId}/script`); }
+    else if (/^#\/(reset|join)/.test(location.hash)) go('/');
+  }
+  async function boot() {
+    const u = saved();
+    if (u) { try { await openLocal(u.id); setSt({ phase: 'in', user: u }); } catch { setSt({ phase: 'nostorage' }); return; } }
+    try {
+      const me = await api('GET', '/me');
+      if (me.user) { if (!u || me.user.id !== u.id) await enter(me.user); else { localStorage.setItem('pc-user', JSON.stringify(me.user)); setSt({ phase: 'in', user: me.user }); } }
+      else if (!u) setSt({ phase: me.needsSetup ? 'setup' : 'login' });
+      else setSt({ phase: 'in', user: u, signedOut: true });
+    } catch (e) { if (!u) setSt({ phase: 'offline', message: e.message }); }
+  }
+  useEffect(() => { boot(); }, []);
+  const [invite, setInvite] = useState(null), joining = route[0] === 'join' && route[1];
+  useEffect(() => { if (joining) { setInvite(null); api('GET', '/invite/' + joining).then(setInvite).catch((e) => setInvite({ error: e.message })); } }, [joining]);
+  async function signOut() {
+    const n = await unsyncedCount().catch(() => 0);
+    if (n && !await ask({ title: "Some work hasn't synced", body: 'Signing out clears this device, and changes made offline would be lost. Reconnect and wait for “Saved” first.', action: 'Sign out and lose changes' })) return;
+    try { await api('POST', '/logout'); } catch { return toast("You're offline. Sign out when you have a connection."); }
+    closeAll(); await wipeLocal(); localStorage.removeItem('pc-user'); location.hash = '/'; location.reload();
+  }
+  const signIn = () => setSt((s) => ({ ...s, phase: 'login' }));
+  if (st.phase === 'boot') return null;
+  if (route[0] === 'reset') return html`<${Account} mode="reset" token=${route[1]} onDone=${(r) => enter(r.user)} />`;
+  if (joining && st.phase !== 'setup') {
+    if (!invite) return null;
+    if (invite.error) return html`<main class="door"><div><h1>This invite didn't open</h1><p>${invite.error}</p><a href="#/">Go to Prompt Corner</a></div></main>`;
+    if (st.phase === 'in' && !st.signedOut) return html`<main class="door"><div><h1>Join ${invite.title}</h1><p>You're signed in as ${st.user.name}.</p><button class="primary big" onClick=${() => api('POST', '/invite/' + joining).then((r) => enter(r.user, r.showId)).catch((e) => toast(e.message))}>Join show</button></div></main>`;
+    if (st.haveAccount || st.signedOut) return html`<${Account} key="l" mode="login" onDone=${async (r) => { const j = await api('POST', '/invite/' + joining); await enter(r.user, j.showId); }} />`;
+    return html`<${Account} key="j" mode="join" token=${joining} invite=${invite} onSwitch=${() => setSt({ ...st, haveAccount: true })} onDone=${(r) => enter(r.user, r.showId)} />`;
+  }
+  if (st.phase === 'setup' || st.phase === 'login') return html`<${Account} key=${st.phase} mode=${st.phase} onDone=${(r) => enter(r.user)} />`;
+  if (st.phase === 'offline') return html`<main class="door"><div><h1>Can't connect</h1><p>${st.message}</p><p class="hint">Sign in once on this device while online. After that, your shows open without a connection.</p><button class="primary" onClick=${boot}>Try again</button></div></main>`;
+  if (st.phase === 'nostorage') return html`<main class="door"><div><h1>This browser is blocking storage</h1><p>Prompt Corner keeps your shows on this device so they work offline. Leave private browsing or allow site data, then reload.</p></div></main>`;
+  if (route[0] === 'show' && route[1]) return html`<${ShowPage} key=${route[1]} id=${route[1]} tab=${route[2] || 'script'} user=${st.user} signIn=${signIn} />`;
+  return html`<${Home} user=${st.user} signOut=${signOut} signedOut=${st.signedOut} signIn=${signIn} />`;
+}
+render(html`<${App} />`, document.getElementById('app'));
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch((e) => console.warn('Offline mode unavailable:', e));

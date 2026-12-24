@@ -1,0 +1,11 @@
+run = "npm start"
+modules = ["nodejs-22"]
+
+[deployment]
+build = ["sh", "-c", "npm ci --omit=dev"]
+run = ["sh", "-c", "npm start"]
+deploymentTarget = "autoscale"
+
+[[ports]]
+localPort = 3000
+externalPort = 80

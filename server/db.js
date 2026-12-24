@@ -1,0 +1,76 @@
+// One small interface over two Postgres engines:
+//  - DATABASE_URL set: a real Postgres server (use this for anything you host)
+//  - otherwise: PGlite, Postgres compiled to run inside Node, stored in ./data
+import { mkdirSync } from 'node:fs';
+
+const SCHEMA = `
+create table if not exists users (
+  id text primary key, email text not null unique, name text not null,
+  password text not null, is_admin boolean not null default false,
+  created_at timestamptz not null default now());
+create table if not exists sessions (
+  token_hash text primary key, user_id text not null references users(id) on delete cascade,
+  expires_at timestamptz not null);
+create table if not exists shows (
+  id text primary key, title text not null, rev integer not null default 0,
+  created_at timestamptz not null default now());
+create table if not exists members (
+  show_id text not null references shows(id) on delete cascade,
+  user_id text not null references users(id) on delete cascade,
+  role text not null, primary key (show_id, user_id));
+create table if not exists records (
+  show_id text not null references shows(id) on delete cascade,
+  id text not null, type text not null, data jsonb not null default '{}'::jsonb,
+  deleted boolean not null default false, rev integer not null,
+  primary key (show_id, id));
+create index if not exists records_rev on records (show_id, rev);
+create table if not exists sync_clients (
+  show_id text not null references shows(id) on delete cascade,
+  client_id text not null, last_seq double precision not null,
+  primary key (show_id, client_id));
+create table if not exists files (
+  show_id text not null references shows(id) on delete cascade,
+  id text not null, mime text not null, bytes bytea not null,
+  primary key (show_id, id));
+create table if not exists tokens (
+  token_hash text primary key, kind text not null, show_id text references shows(id) on delete cascade,
+  user_id text references users(id) on delete cascade, role text, expires_at timestamptz not null);
+`;
+
+export async function openDb({ url = process.env.DATABASE_URL, dir = process.env.DATA_DIR || './data/pg' } = {}) {
+  let db;
+  if (url) {
+    const { default: pg } = await import('pg');
+    const pool = new pg.Pool({ connectionString: url, max: 8 });
+    pool.on('error', (e) => console.error('Idle database connection dropped:', e.message));
+    db = {
+      q: async (sql, params) => (await pool.query(sql, params)).rows,
+      tx: async (fn) => {
+        const c = await pool.connect();
+        try {
+          await c.query('begin');
+          const out = await fn(async (sql, params) => (await c.query(sql, params)).rows);
+          await c.query('commit');
+          return out;
+        } catch (e) {
+          await c.query('rollback').catch(() => {});
+          throw e;
+        } finally { c.release(); }
+      },
+      exec: (sql) => pool.query(sql),
+      close: () => pool.end(),
+    };
+  } else {
+    const { PGlite } = await import('@electric-sql/pglite');
+    if (dir !== 'memory://') mkdirSync(dir, { recursive: true });
+    const lite = await PGlite.create(dir);
+    db = {
+      q: async (sql, params) => (await lite.query(sql, params)).rows,
+      tx: (fn) => lite.transaction((t) => fn(async (sql, params) => (await t.query(sql, params)).rows)),
+      exec: (sql) => lite.exec(sql),
+      close: () => lite.close(),
+    };
+  }
+  await db.exec(SCHEMA);
+  return db;
+}

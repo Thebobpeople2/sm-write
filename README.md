@@ -1,1 +1,57 @@
-# sm-write
+# Prompt Corner
+
+Stage charts, a prompt script and show calling for a stage management team. It runs in the browser, keeps working offline, and syncs when a connection returns.
+
+- **Script**: import a PDF or paste text, then click a line to place light, sound, fly and other cues, standbys and blocking notes.
+- **Charts**: place cast and set pieces on a scaled stage over your ground plan. See moves between charts and any performer's track.
+- **Call**: standby and GO with the space bar, show and act clocks, break timing, a run report. Teammates can follow live.
+- **Team**: owners, editors and view-only members, who join by invite link.
+- **Print**: prompt book, charts and cue sheets, or save any of them as a PDF.
+
+This app does not trigger lighting or sound equipment. It shows the caller what to say, and when.
+
+## Put it on Replit
+
+1. Get these files into a Replit project: import the GitHub repository, or create a Node.js project and upload them.
+2. Add a **PostgreSQL** database from the project's Database tool. Replit then sets `DATABASE_URL` for you. Published apps lose files on disk, so the app refuses to start there without a database.
+3. Publish the app, and check that the published app has `DATABASE_URL` too. The start command is `npm start`.
+4. Open the published address **straight away** and create your account. The first account becomes the site admin, and after that people can only join by invite link.
+
+To try it inside the Replit editor, open the preview in its own browser tab. Sign-in cookies don't work in the embedded preview.
+
+## Put it somewhere else
+
+Any host that runs Node.js 22 or newer works, such as Render, Railway or Fly. A `Dockerfile` is included.
+
+| Setting | Meaning |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL address. Needed on hosts without a permanent disk. |
+| `PORT` | Port to listen on. Usually set by the host; 3000 otherwise. |
+| `DATA_DIR` | Folder for the built-in database, used only when `DATABASE_URL` is not set. |
+
+Offline mode needs an `https://` address, which these hosts provide.
+
+## Run it on your own computer
+
+    npm install
+    npm start
+
+Then open http://localhost:3000. Data is kept in `./data`.
+
+## Using it offline
+
+Open the show list once while online, on each laptop, and wait a moment. Every show and script is then stored on that laptop. Status in the top bar tells you where your work is: "Saved" means the server has it, and "Offline. Saved on this device" means it is waiting.
+
+If two people change different things while apart, both changes are kept. If they change the same field, such as one performer's position in one chart, the one that syncs last wins.
+
+Download a backup from the Team tab before tech and before opening.
+
+## Forgotten passwords
+
+The site admin can make a reset link on the Team tab. If the admin is locked out, run this where the app's `DATABASE_URL` is set:
+
+    npm run reset-password -- someone@example.com
+
+## Tests
+
+`npm test` covers the server and shared logic. `test/e2e.mjs` drives the whole app in a browser (needs Playwright, and a server on an empty database).

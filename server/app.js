@@ -1,0 +1,327 @@
+import express from 'express';
+import { readFileSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { hashPassword, checkPassword, newToken, hashToken, newId } from './auth.js';
+
+const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PUBLIC = path.join(ROOT, 'public');
+const NM = path.join(ROOT, 'node_modules');
+const SESSION_DAYS = 90;
+const ROLES = ['viewer', 'editor', 'owner'];
+const TYPES = new Set(['show', 'performer', 'piece', 'chart', 'script', 'dept', 'cue', 'run']);
+const MIMES = new Set(['application/pdf', 'text/plain', 'image/png', 'image/jpeg', 'image/webp']);
+const ID = /^[A-Za-z0-9_-]{1,64}$/;
+
+class Fail extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+const need = (ok, status, msg) => { if (!ok) throw new Fail(status, msg); };
+
+/* ---------- static files, including everything the offline app needs ---------- */
+const VENDOR = {
+  '/vendor/preact.js': 'htm/preact/standalone.module.js',
+  '/vendor/pdfjs/pdf.min.mjs': 'pdfjs-dist/legacy/build/pdf.min.mjs',
+  '/vendor/pdfjs/pdf.worker.min.mjs': 'pdfjs-dist/legacy/build/pdf.worker.min.mjs',
+};
+for (const w of [400, 500, 600]) VENDOR[`/vendor/fonts/barlow-${w}.woff2`] = `@fontsource/barlow/files/barlow-latin-${w}-normal.woff2`;
+for (const w of [500, 600]) VENDOR[`/vendor/fonts/barlow-condensed-${w}.woff2`] = `@fontsource/barlow-condensed/files/barlow-condensed-latin-${w}-normal.woff2`;
+const PDF_DIRS = ['standard_fonts', 'wasm', 'iccs', 'cmaps'];
+for (const d of PDF_DIRS) for (const f of readdirSync(path.join(NM, 'pdfjs-dist', d))) {
+  if (!f.startsWith('LICENSE')) VENDOR[`/vendor/pdfjs/${d}/${f}`] = `pdfjs-dist/${d}/${f}`;
+}
+
+function buildServiceWorker() {
+  const own = readdirSync(PUBLIC, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile() && e.name !== 'sw.js')
+    .map((e) => '/' + path.relative(PUBLIC, path.join(e.parentPath, e.name)).split(path.sep).join('/'));
+  const hash = createHash('sha256');
+  for (const f of own) hash.update(f).update(readFileSync(path.join(PUBLIC, f)));
+  for (const f of Object.values(VENDOR)) hash.update(f).update(readFileSync(path.join(NM, f)));
+  const files = [...own.filter((f) => f !== '/index.html'), '/', ...Object.keys(VENDOR)];
+  return readFileSync(path.join(PUBLIC, 'sw.js'), 'utf8')
+    .replace('__VERSION__', hash.digest('hex').slice(0, 12))
+    .replace("['__FILES__']", JSON.stringify(files));
+}
+
+/* ---------- login throttling (per process) ---------- */
+const attempts = new Map();
+function throttle(key) {
+  const now = Date.now();
+  if (attempts.size > 5000) for (const [k, a] of attempts) if (a.until < now) attempts.delete(k);
+  let a = attempts.get(key);
+  if (!a || a.until < now) attempts.set(key, a = { n: 0, until: now + 15 * 60e3 });
+  need(a.n < 10, 429, 'Too many attempts. Wait 15 minutes, then try again.');
+  a.n++;
+}
+
+export function createApp(db) {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use((req, res, next) => {
+    res.set({
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' blob: data:; worker-src 'self' blob:; connect-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'",
+    });
+    next();
+  });
+
+  const api = express.Router();
+  api.use((req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    // A custom header can't be sent cross-site without CORS approval, which this app never gives.
+    if (req.method !== 'GET' && req.get('X-App') !== '1') throw new Fail(403, 'Missing X-App header.');
+    next();
+  });
+  api.use(express.json({ limit: '10mb' }));
+  api.use(async (req, res, next) => {
+    const m = /(?:^|;\s*)pc_session=([^;]+)/.exec(req.headers.cookie || '');
+    if (m) {
+      req.tokenHash = hashToken(m[1]);
+      [req.user] = await db.q(`select u.id, u.email, u.name, u.is_admin from sessions s join users u on u.id=s.user_id
+        where s.token_hash=$1 and s.expires_at > now()`, [req.tokenHash]);
+    }
+    next();
+  });
+
+  const auth = (req, res, next) => { need(req.user, 401, 'Please sign in.'); next(); };
+  const pub = (u) => ({ id: u.id, email: u.email, name: u.name, isAdmin: u.is_admin });
+  async function startSession(req, res, userId) {
+    const t = newToken();
+    await db.q('delete from sessions where expires_at < now()');
+    await db.q(`insert into sessions values ($1,$2, now() + interval '${SESSION_DAYS} days')`, [hashToken(t), userId]);
+    res.cookie('pc_session', t, { httpOnly: true, sameSite: 'lax', secure: req.secure, maxAge: SESSION_DAYS * 864e5, path: '/' });
+  }
+  function readAccount(b = {}) {
+    const email = String(b.email || '').trim().toLowerCase(), name = String(b.name || '').trim().slice(0, 80);
+    const password = String(b.password || '');
+    need(/^\S+@\S+\.\S+$/.test(email) && email.length < 200, 400, 'Enter a valid email address.');
+    need(name, 400, 'Enter your name.');
+    checkNewPassword(password);
+    return { email, name, password };
+  }
+  function checkNewPassword(p) { need(typeof p === 'string' && p.length >= 8 && p.length <= 200, 400, 'Use a password of at least 8 characters.'); }
+  async function roleOf(q, showId, userId) {
+    return (await q('select role from members where show_id=$1 and user_id=$2', [showId, userId]))[0]?.role;
+  }
+  const member = (min) => async (req, res, next) => {
+    need(req.user, 401, 'Please sign in.');
+    req.role = await roleOf(db.q, req.params.id, req.user.id);
+    need(req.role, 404, "This show doesn't exist, or you no longer have access.");
+    need(ROLES.indexOf(req.role) >= ROLES.indexOf(min), 403, `Only ${min === 'owner' ? 'an owner' : 'editors and owners'} can do that.`);
+    next();
+  };
+
+  /* ----- accounts ----- */
+  api.get('/me', async (req, res) => {
+    const [{ n }] = await db.q('select count(*)::int n from users');
+    res.json({ user: req.user ? pub(req.user) : null, needsSetup: n === 0 });
+  });
+  api.post('/setup', async (req, res) => {
+    const a = readAccount(req.body), id = newId(), hash = await hashPassword(a.password);
+    const u = await db.tx(async (q) => {
+      await q('lock table users in exclusive mode');
+      need((await q('select count(*)::int n from users'))[0].n === 0, 403, 'This site is already set up. Ask a teammate for an invite link.');
+      return (await q('insert into users (id,email,name,password,is_admin) values ($1,$2,$3,$4,true) returning *', [id, a.email, a.name, hash]))[0];
+    });
+    await startSession(req, res, id);
+    res.json({ user: pub(u) });
+  });
+  const DUMMY = hashPassword('not a real password');
+  api.post('/login', async (req, res) => {
+    const email = String(req.body?.email || '').trim().toLowerCase(), key = `${req.ip}|${email}`;
+    throttle(key);
+    const [u] = await db.q('select * from users where email=$1', [email]);
+    const ok = await checkPassword(String(req.body?.password || '').slice(0, 200), u ? u.password : await DUMMY);
+    need(u && ok, 401, "That email and password don't match.");
+    attempts.delete(key);
+    await startSession(req, res, u.id);
+    res.json({ user: pub(u) });
+  });
+  api.post('/logout', async (req, res) => {
+    if (req.tokenHash) await db.q('delete from sessions where token_hash=$1', [req.tokenHash]);
+    res.clearCookie('pc_session', { path: '/' });
+    res.json({ ok: true });
+  });
+
+  async function readToken(q, token, kind) {
+    const [t] = await q(`select t.*, s.title, u.email from tokens t left join shows s on s.id=t.show_id left join users u on u.id=t.user_id
+      where t.token_hash=$1 and t.kind=$2 and t.expires_at > now()`, [hashToken(token), kind]);
+    need(t, 404, 'This link has expired or was withdrawn. Ask for a new one.');
+    return t;
+  }
+  api.get('/invite/:token', async (req, res) => {
+    const t = await readToken(db.q, req.params.token, 'invite');
+    res.json({ title: t.title, role: t.role });
+  });
+  api.post('/invite/:token', async (req, res) => {
+    let userId = req.user?.id;
+    const account = userId ? null : readAccount(req.body);
+    const hash = account && await hashPassword(account.password);
+    const showId = await db.tx(async (q) => {
+      const t = await readToken(q, req.params.token, 'invite');
+      if (account) {
+        userId = newId();
+        const made = await q('insert into users (id,email,name,password) values ($1,$2,$3,$4) on conflict (email) do nothing returning id', [userId, account.email, account.name, hash]);
+        need(made.length, 409, 'That email already has an account. Sign in, and this invite will still work.');
+      }
+      await q('insert into members values ($1,$2,$3) on conflict do nothing', [t.show_id, userId, t.role]);
+      return t.show_id;
+    });
+    if (account) await startSession(req, res, userId);
+    const [u] = await db.q('select * from users where id=$1', [userId]);
+    res.json({ showId, user: pub(u) });
+  });
+  api.post('/reset/:token', async (req, res) => {
+    checkNewPassword(req.body?.password);
+    const hash = await hashPassword(req.body.password);
+    const uid = await db.tx(async (q) => {
+      const t = await readToken(q, req.params.token, 'reset');
+      await q('update users set password=$1 where id=$2', [hash, t.user_id]);
+      await q('delete from sessions where user_id=$1', [t.user_id]);
+      await q("delete from tokens where user_id=$1 and kind='reset'", [t.user_id]);
+      return t.user_id;
+    });
+    await startSession(req, res, uid);
+    res.json({ user: pub((await db.q('select * from users where id=$1', [uid]))[0]) });
+  });
+  api.post('/users/:uid/reset-link', auth, async (req, res) => {
+    need(req.user.is_admin, 403, 'Only the site admin can reset passwords.');
+    need((await db.q('select 1 from users where id=$1', [req.params.uid])).length, 404, 'No such person.');
+    const t = newToken();
+    await db.q("insert into tokens (token_hash,kind,user_id,expires_at) values ($1,'reset',$2, now() + interval '2 days')", [hashToken(t), req.params.uid]);
+    res.json({ token: t });
+  });
+
+  /* ----- shows ----- */
+  api.get('/shows', auth, async (req, res) => {
+    res.json({ shows: await db.q('select s.id, s.title, s.rev, m.role from shows s join members m on m.show_id=s.id where m.user_id=$1 order by s.created_at desc', [req.user.id]) });
+  });
+  api.post('/shows', auth, async (req, res) => {
+    const { id } = req.body || {}, title = String(req.body?.title || '').trim().slice(0, 120);
+    need(ID.test(id || '') && title, 400, 'A show needs a title.');
+    await db.tx(async (q) => {
+      const made = await q('insert into shows (id,title) values ($1,$2) on conflict do nothing returning id', [id, title]);
+      if (made.length) await q("insert into members values ($1,$2,'owner')", [id, req.user.id]);
+      else need(await roleOf(q, id, req.user.id), 409, 'That show id is taken.');
+    });
+    res.json({ ok: true });
+  });
+  api.delete('/shows/:id', member('owner'), async (req, res) => {
+    await db.q('delete from shows where id=$1', [req.params.id]);
+    res.json({ ok: true });
+  });
+
+  api.get('/shows/:id/members', member('viewer'), async (req, res) => {
+    res.json({ members: await db.q('select u.id, u.name, u.email, m.role from members m join users u on u.id=m.user_id where m.show_id=$1 order by u.name', [req.params.id]) });
+  });
+  async function changeMember(showId, uid, role) {
+    await db.tx(async (q) => {
+      await q('select 1 from shows where id=$1 for update', [showId]);
+      const cur = await roleOf(q, showId, uid);
+      need(cur, 404, 'They are no longer on this show.');
+      if (cur === 'owner' && role !== 'owner') {
+        const [{ n }] = await q("select count(*)::int n from members where show_id=$1 and role='owner'", [showId]);
+        need(n > 1, 400, 'A show needs at least one owner. Make someone else an owner first.');
+      }
+      if (role) await q('update members set role=$3 where show_id=$1 and user_id=$2', [showId, uid, role]);
+      else await q('delete from members where show_id=$1 and user_id=$2', [showId, uid]);
+    });
+  }
+  api.put('/shows/:id/members/:uid', member('owner'), async (req, res) => {
+    need(ROLES.includes(req.body?.role), 400, 'Unknown role.');
+    await changeMember(req.params.id, req.params.uid, req.body.role);
+    res.json({ ok: true });
+  });
+  api.delete('/shows/:id/members/:uid', member('viewer'), async (req, res) => {
+    need(req.role === 'owner' || req.params.uid === req.user.id, 403, 'Only an owner can remove people.');
+    await changeMember(req.params.id, req.params.uid, null);
+    res.json({ ok: true });
+  });
+  api.post('/shows/:id/invites', member('owner'), async (req, res) => {
+    need(['viewer', 'editor'].includes(req.body?.role), 400, 'Unknown role.');
+    const t = newToken();
+    await db.q("insert into tokens (token_hash,kind,show_id,role,expires_at) values ($1,'invite',$2,$3, now() + interval '14 days')", [hashToken(t), req.params.id, req.body.role]);
+    res.json({ token: t });
+  });
+  api.delete('/shows/:id/invites', member('owner'), async (req, res) => {
+    await db.q("delete from tokens where kind='invite' and show_id=$1", [req.params.id]);
+    res.json({ ok: true });
+  });
+
+  /* ----- sync -----
+     The client sends field-level patches in order; each is merged into its record, so two people
+     changing different fields both keep their work. The reply is every record newer than `since`.
+     last_seq makes a resend after a lost reply harmless. */
+  api.post('/shows/:id/sync', member('viewer'), async (req, res) => {
+    const { since = 0, clientId, ops = [] } = req.body || {}, showId = req.params.id;
+    need(Number.isInteger(since) && ID.test(clientId || '') && Array.isArray(ops) && ops.length <= 500, 400, 'Bad sync request.');
+    for (const o of ops) {
+      need(o && Number.isFinite(o.seq) && ID.test(o.id || '') && TYPES.has(o.type)
+        && o.patch && typeof o.patch === 'object' && !Array.isArray(o.patch), 400, 'Bad change in sync request.');
+      need(JSON.stringify(o.patch).length < 200_000, 413, 'One change is too large.');
+    }
+    if (ops.length && req.role === 'viewer') {
+      return res.json({ role: req.role, rejected: true, rev: 0, records: [] });
+    }
+    const out = await db.tx(async (q) => {
+      const [show] = await q(`select rev from shows where id=$1 ${ops.length ? 'for update' : ''}`, [showId]);
+      need(show, 404, 'This show was deleted.');
+      let rev = show.rev;
+      const last = (await q('select last_seq from sync_clients where show_id=$1 and client_id=$2', [showId, clientId]))[0]?.last_seq ?? -1;
+      const fresh = ops.filter((o) => o.seq > last);
+      if (fresh.length) {
+        rev++;
+        for (const o of fresh) {
+          await q(`insert into records (show_id,id,type,data,deleted,rev) values ($1,$2,$3,$4::text::jsonb,$5,$6)
+            on conflict (show_id,id) do update set data = records.data || excluded.data,
+            deleted = coalesce($7::boolean, records.deleted), rev = excluded.rev`,
+          [showId, o.id, o.type, JSON.stringify(o.patch), o.deleted === true, rev, typeof o.deleted === 'boolean' ? o.deleted : null]);
+          if (o.type === 'show' && typeof o.patch.title === 'string' && o.patch.title.trim())
+            await q('update shows set title=$2 where id=$1', [showId, o.patch.title.trim().slice(0, 120)]);
+        }
+        await q('update shows set rev=$2 where id=$1', [showId, rev]);
+        await q(`insert into sync_clients values ($1,$2,$3) on conflict (show_id,client_id) do update set last_seq=excluded.last_seq`,
+          [showId, clientId, Math.max(...fresh.map((o) => o.seq))]);
+      }
+      const records = await q('select id,type,data,deleted,rev from records where show_id=$1 and rev>$2 and rev<=$3 order by rev', [showId, since, rev]);
+      return { rev, records };
+    });
+    res.json({ role: req.role, ...out });
+  });
+
+  api.put('/shows/:id/files/:fid', member('editor'), express.raw({ type: () => true, limit: '40mb' }), async (req, res) => {
+    const mime = String(req.get('X-File-Type') || '');
+    need(ID.test(req.params.fid) && MIMES.has(mime) && Buffer.isBuffer(req.body) && req.body.length, 400, "That file type isn't supported.");
+    await db.q('insert into files values ($1,$2,$3,$4) on conflict do nothing', [req.params.id, req.params.fid, mime, req.body]);
+    res.json({ ok: true });
+  });
+  api.get('/shows/:id/files/:fid', member('viewer'), async (req, res) => {
+    const [f] = await db.q('select mime, bytes from files where show_id=$1 and id=$2', [req.params.id, req.params.fid]);
+    need(f, 404, 'File not found.');
+    res.set({ 'Content-Type': f.mime, 'Content-Disposition': 'attachment' }).send(Buffer.from(f.bytes));
+  });
+  api.use((req, res) => res.status(404).json({ error: 'Not found.' }));
+  app.use('/api', api);
+
+  /* ----- static ----- */
+  const sw = buildServiceWorker();
+  app.get('/sw.js', (req, res) => res.set('Cache-Control', 'no-cache').type('js').send(sw));
+  app.get('/healthz', (req, res) => res.send('ok'));
+  app.use('/vendor', (req, res, next) => {
+    const f = VENDOR['/vendor' + req.path];
+    if (!f) return next();
+    res.sendFile(f, { root: NM, maxAge: '1h' });
+  });
+  app.use(express.static(PUBLIC, { setHeaders: (res) => res.set('Cache-Control', 'no-cache') }));
+
+  app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    const status = err.status || err.statusCode || 500;
+    if (status >= 500) console.error(err);
+    const msg = err instanceof Fail ? err.message : status === 413 ? 'That file is too large (40 MB maximum).' : status >= 500 ? 'Something went wrong on the server.' : 'Bad request.';
+    res.status(status).json({ error: msg });
+  });
+  return app;
+}
