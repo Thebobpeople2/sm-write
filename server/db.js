@@ -35,6 +35,8 @@ create table if not exists files (
 create table if not exists tokens (
   token_hash text primary key, kind text not null, show_id text references shows(id) on delete cascade,
   user_id text references users(id) on delete cascade, role text, expires_at timestamptz not null);
+alter table shows add column if not exists share_token text unique;
+alter table files alter column bytes set storage external;
 `;
 
 export async function openDb({ url = process.env.DATABASE_URL, dir = process.env.DATA_DIR || './data/pg' } = {}) {

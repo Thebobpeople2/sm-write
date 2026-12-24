@@ -3,7 +3,7 @@ import { api, getFile, createShow, saveFile, forgetShow } from './store.js';
 
 export const ROLE = { owner: 'Owner', editor: 'Editor', viewer: 'View only' };
 
-function LinkBox({ url, note }) {
+export function LinkBox({ url, note }) {
   const copy = async () => { try { await navigator.clipboard.writeText(url); toast('Link copied.'); } catch { toast('Select the link and copy it.'); } };
   return html`<div class="linkbox"><input readonly aria-label="Link" value=${url} onFocus=${(e) => e.target.select()} /><button class="primary" onClick=${copy}>Copy link</button><p class="hint">${note}</p></div>`;
 }
@@ -21,7 +21,7 @@ export function Team({ store, user, leave }) {
     await api('DELETE', `/shows/${store.id}/members/${p.id}`); if (self) { await forgetShow(store.id); leave(); }
   });
   async function destroy() {
-    if (!await ask({ title: `Delete ${store.show.title}?`, body: 'This deletes the script, cues, charts and run reports for everyone. It cannot be undone. Download a backup first if you might want it.', action: 'Delete show' })) return;
+    if (!await ask({ title: `Delete ${store.show.title}?`, body: 'This deletes the script, cues, charts, files and run reports for everyone. It cannot be undone. Download a backup first if you might want it.', action: 'Delete show' })) return;
     try { await api('DELETE', `/shows/${store.id}`); await forgetShow(store.id); leave(); } catch (e) { toast(e.message); }
   }
   return html`<div class="settings">
@@ -35,13 +35,13 @@ export function Team({ store, user, leave }) {
       ${link && html`<${LinkBox} ...${link} />`}
     </section>
     <section><h2>Show</h2><${Field} label="Title" maxlength="120" disabled=${!store.canEdit} value=${store.show.title} onSave=${(v) => v.trim() && store.mutate([{ id: store.id, type: 'show', patch: { title: v.trim() } }])} />
-      <p class="hint">A backup is one file with everything in this show, script included. Restore it from the show list.</p>
+      <p class="hint">A backup is one file with the script, cues and charts. It doesn't include the Files tab. Restore it from the show list.</p>
       <div class="row"><button onClick=${() => backup(store).catch((e) => toast('The backup failed. ' + e.message))}>Download backup</button>${owner && html`<button class="danger-text" onClick=${destroy}>Delete show</button>`}</div></section></div>`;
 }
 
 const toB64 = (blob) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1] || ''); r.onerror = () => no(r.error); r.readAsDataURL(blob); });
 async function backup(store) {
-  const records = [...store.recs.values()].filter((r) => !r.deleted).map(({ id, type, data }) => ({ id, type, data })), files = [];
+  const records = [...store.recs.values()].filter((r) => !r.deleted && r.type !== 'folder' && r.type !== 'file').map(({ id, type, data }) => ({ id, type, data })), files = [];
   for (const id of new Set([...store.list('script').map((s) => s.fileId), store.show.planFile].filter(Boolean))) { const b = await getFile(store.id, id); files.push({ id, type: b.type, data: await toB64(b) }); }
   download(`${store.show.title} ${new Date().toISOString().slice(0, 10)}.promptcorner`, new Blob([JSON.stringify({ app: 'prompt-corner', version: 1, showId: store.id, records, files })], { type: 'application/json' }));
 }

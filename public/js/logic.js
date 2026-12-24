@@ -20,6 +20,8 @@ export function initials(name) {
 
 /** Next cue number for a department at a place in the script: 7 after 6, or 6.5 between 6 and 7. */
 export function suggestNumber(cues, deptId, at) {
+  // A department called by name or mic number ("3, 4 & 11") has no sequence to continue.
+  if (cues.some((c) => c.kind === 'cue' && c.dept === deptId && c.id !== at.id && c.number && !/^\d+(\.\d+)?$/.test(c.number))) return '';
   const mine = cues.filter((c) => c.kind === 'cue' && c.dept === deptId && c.id !== at.id && /^\d+(\.\d+)?$/.test(c.number || '')).sort(byPlace);
   const prev = mine.filter((c) => byPlace(c, at) <= 0).pop(), next = mine.find((c) => byPlace(c, at) > 0);
   const p = prev ? Number(prev.number) : 0;
@@ -34,6 +36,18 @@ export function cueLabel(cue, depts) {
   if (cue.kind === 'note') return 'Blocking';
   const code = depts.get(cue.dept)?.code || '?';
   return `${cue.kind === 'standby' ? 'Standby ' : ''}${code}${cue.number ? ' ' + cue.number : ''}`;
+}
+
+export const HIGHLIGHTS = [['Yellow', '#ffe14d'], ['Green', '#8fe36b'], ['Blue', '#7fd0ff'], ['Pink', '#ff9ecb'], ['Orange', '#ffb866'], ['Purple', '#c9a6ff']];
+export const TEXT_LINE = 1.25; // line height of added text, in font sizes
+/** Added text is sized in points on a page 612 points wide, so it scales with zoom and print. */
+export const textHeight = (m, ratio) => ((m.size || 14) / 612) * TEXT_LINE * String(m.text || ' ').split('\n').length / ratio;
+
+/** Layers a person has hidden: department ids, plus 'standby', 'note', 'text' and 'highlight'. */
+export function isVisible(rec, hidden) {
+  if (rec.kind === 'cue') return !hidden.has(rec.dept);
+  if (rec.kind === 'standby') return !hidden.has(rec.dept) && !hidden.has('standby');
+  return !hidden.has(rec.kind) && !(rec.dept && hidden.has(rec.dept));
 }
 
 /** Things the caller says, in order. A cue marked `joined` goes on the same GO as the one above it. */

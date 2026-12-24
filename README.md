@@ -2,9 +2,11 @@
 
 Stage charts, a prompt script and show calling for a stage management team. It runs in the browser, keeps working offline, and syncs when a connection returns.
 
-- **Script**: import a PDF or paste text, then click a line to place light, sound, fly and other cues, standbys and blocking notes.
+- **Script**: import a PDF or paste text, then mark cues, standbys and blocking with a box, an end mark or a dot. Add text at any size and highlight in six colours.
+- **Layers**: hide departments, standbys, blocking, text or highlights, on screen and in print.
 - **Charts**: place cast and set pieces on a scaled stage over your ground plan. See moves between charts and any performer's track.
 - **Call**: standby and GO with the space bar, show and act clocks, break timing, a run report. Teammates can follow live.
+- **Files**: folders and files for the show. Editors manage them; cast and crew open them with a link and no account. Mark items Team only to keep them off the link.
 - **Team**: owners, editors and view-only members, who join by invite link.
 - **Print**: prompt book, charts and cue sheets, or save any of them as a PDF.
 
@@ -44,7 +46,9 @@ Open the show list once while online, on each laptop, and wait a moment. Every s
 
 If two people change different things while apart, both changes are kept. If they change the same field, such as one performer's position in one chart, the one that syncs last wins.
 
-Download a backup from the Team tab before tech and before opening.
+Download a backup from the Team tab before tech and before opening. It holds the script, cues and charts, but not the Files tab.
+
+The Files tab needs a connection to upload and open files. Files are stored in the database, so they count toward its size limit.
 
 ## Forgotten passwords
 

@@ -76,7 +76,36 @@ test('files round trip and only allowed types are kept', async () => {
   const bytes = new Uint8Array([0, 1, 2, 250, 255]);
   assert.equal((await editor('PUT', '/shows/s1/files/f1', bytes, { 'X-File-Type': 'application/pdf' })).status, 200);
   assert.deepEqual([...(await viewer('GET', '/shows/s1/files/f1')).body], [...bytes]);
-  assert.equal((await editor('PUT', '/shows/s1/files/f2', bytes, { 'X-File-Type': 'text/html' })).status, 400);
+});
+
+test('the share link shows only what is shared', async () => {
+  const put = (id, body, type) => editor('PUT', `/shows/s1/files/${id}`, body, { 'X-File-Type': type });
+  const big = new Uint8Array(2_500_000).map((_, i) => i % 251);
+  await put('b1', big, 'audio/mpeg'); await put('b2', new TextEncoder().encode('<script>1</script>'), 'text/html'); await put('b3', new Uint8Array([1]), 'application/pdf');
+  const rec = (seq, id, type, patch) => ({ seq, id, type, patch });
+  await editor('POST', '/shows/s1/sync', { clientId: 'D', since: 0, ops: [
+    rec(1, 'pub', 'folder', { name: 'Cast' }), rec(2, 'priv', 'folder', { name: 'Contacts', teamOnly: true }), rec(3, 'deep', 'folder', { name: 'Inner', parent: 'priv' }),
+    rec(4, 'song', 'file', { name: 'Söng "1".mp3', parent: 'pub', fileId: 'b1', size: big.length }), rec(5, 'page', 'file', { name: 'x.html', fileId: 'b2' }),
+    rec(6, 'secret', 'file', { name: 'phones.pdf', parent: 'deep', fileId: 'b3' }), rec(7, 'orphan', 'file', { name: 'o.pdf', parent: 'gone', fileId: 'b3' })] });
+  assert.equal((await editor('POST', '/shows/s1/share', { on: true })).status, 403);
+  const { token } = (await owner('POST', '/shows/s1/share', { on: true })).body;
+  const list = (await stranger('GET', `/public/${token}`)).body;
+  assert.deepEqual(list.items.map((i) => i.id).sort(), ['page', 'pub', 'song']);
+  assert.ok(!JSON.stringify(list).includes('fileId'));
+  assert.deepEqual((await stranger('GET', `/public/${token}/song`)).body, Buffer.from(big));
+  assert.equal((await stranger('GET', `/public/${token}/secret`)).status, 404);
+  assert.equal((await stranger('GET', `/public/${token}/c1`)).status, 404);
+  assert.equal((await stranger('GET', '/shows/s1/drive/song')).status, 401);
+  assert.equal((await viewer('GET', '/shows/s1/drive/secret')).status, 200);
+  const part = await fetch(`${base}/public/${token}/song`, { headers: { Range: 'bytes=1048570-1048590' } });
+  assert.equal(part.status, 206); assert.deepEqual(Buffer.from(await part.arrayBuffer()), Buffer.from(big.slice(1048570, 1048591)));
+  const page = await fetch(`${base}/public/${token}/page`);
+  assert.equal(page.headers.get('content-type'), 'application/octet-stream'); assert.match(page.headers.get('content-disposition'), /^attachment/);
+  assert.equal((await viewer('DELETE', '/shows/s1/drive/song')).status, 403);
+  const next = (await owner('POST', '/shows/s1/share', { on: true })).body.token;
+  assert.equal((await stranger('GET', `/public/${token}`)).status, 404); assert.equal((await stranger('GET', `/public/${next}`)).status, 200);
+  await owner('POST', '/shows/s1/share', { on: false });
+  assert.equal((await stranger('GET', `/public/${next}`)).status, 404); assert.equal((await stranger('GET', '/public/null')).status, 404);
 });
 
 test('the last owner stays, and resets sign everyone out', async () => {

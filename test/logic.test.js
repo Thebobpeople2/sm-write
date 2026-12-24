@@ -39,3 +39,11 @@ test('csv escapes quotes and formulas; positions read correctly', () => {
   assert.equal(L.describePos({ x: -4, y: 6.04 }, 'ft'), '4 SR, 6 ft up');
   assert.equal(L.clock(3725000), '1:02:05');
 });
+test('hiding a layer hides its cues, standbys and tagged marks', () => {
+  const v = (rec, ...h) => L.isVisible(rec, new Set(h));
+  assert.equal(v({ kind: 'cue', dept: 'lx' }, 'snd', 'standby'), true);
+  assert.equal(v({ kind: 'standby', dept: 'lx' }, 'standby'), false);
+  assert.equal(v({ kind: 'highlight', dept: 'lx' }, 'lx'), false);
+  assert.equal(v({ kind: 'text' }, 'lx'), true);
+  assert.equal(L.suggestNumber([cue('m', 1, 0.1, { number: '3, 4 & 11' })], 'lx', { page: 2, y: 0 }), '');
+});

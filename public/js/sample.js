@@ -1,6 +1,6 @@
 // A short original scene, so there is something to try before importing a real script.
 import { saveFile } from './store.js';
-import { uid } from './logic.js';
+import { uid, paginate, HIGHLIGHTS } from './logic.js';
 const TEXT = `THE LAST FERRY
 
 ACT ONE, SCENE ONE
@@ -72,9 +72,20 @@ export async function sampleOps(showId, depts) {
   const c1 = add('chart', { name: 'Top of show', scene: '1.1', order: 1, ...set, ...pos({ [m]: [2, 10], [t]: [-13, 17] }) });
   const c2 = add('chart', { name: 'Ivy and Sam arrive', scene: '1.1', order: 2, ...set, ...pos({ [m]: [2, 10], [t]: [-10, 13], [i]: [9, 9], [s]: [12, 12] }) });
   const c3 = add('chart', { name: 'Around the lantern', scene: '1.2', order: 3, notes: 'Everyone inside the lantern special.', ...set, ...pos({ [m]: [0, 9], [t]: [-3, 8], [i]: [3, 8], [s]: [5, 11] }) });
-  const row = (n) => 0.07 + (n + 0.4) * (0.86 / 46);
-  [[1, 3, 'standby', 'LX', '1–2', 'and SND 1'], [1, 4, 'cue', 'LX', '1', 'Dusk state', c1], [1, 5, 'cue', 'SND', '1', 'Gulls', null, true], [1, 11, 'cue', 'SND', '2', 'Horn'], [1, 11.4, 'cue', 'LX', '2', 'Booth light, on the horn', null, true], [1, 22, 'note', null, '', 'Ivy leads, Sam two steps behind', c2], [1, 33, 'cue', 'SND', '3', 'Thunder'], [1, 33.5, 'cue', 'LX', '3', 'Flicker to black'],
-    [2, 2, 'cue', 'LX', '4', 'Lantern special', c3], [2, 11, 'cue', 'LX', '5', 'Suitcase glow, as the lid lifts'], [2, 17, 'standby', 'LX', '6', 'and SND 4'], [2, 19, 'cue', 'SND', '4', 'Horn, close'], [2, 24, 'cue', 'LX', '6', 'Blackout on “There”']]
-    .forEach(([page, r, kind, d, number, text, chartId, joined], n) => add('cue', { page, y: row(r), x: 0.94, kind, dept: d && D[d], number, text, order: n, ...(chartId ? { chartId } : {}), ...(joined ? { joined } : {}) }));
+  // Find words on the laid-out page, using the same measurements the text renderer draws with.
+  const pages = paginate(TEXT), lh = 0.86 / 46, cw = 0.8 / 72;
+  const find = (words) => { for (const [p, lines] of pages.entries()) { const n = lines.findIndex((l) => l.includes(words)); if (n >= 0) return { page: p + 1, x: 0.11 + lines[n].indexOf(words) * cw, y: 0.07 + (n + 0.86) * lh, w: words.length * cw, h: lh * 0.98 }; } };
+  [['THE LAST FERRY', 'end', 'standby', 'LX', '1–2', 'and SND 1'], ['A ferry terminal at dusk.', 'box', 'cue', 'LX', '1', 'Dusk state', c1], ['Gulls, distant.', 'box', 'cue', 'SND', '1', 'Gulls', null, true],
+    ["A ship's horn.", 'box', 'cue', 'SND', '2', 'Horn'], ['The booth light snaps on.', 'box', 'cue', 'LX', '2', 'On the horn', null, true], ['(IVY and SAM run on from stage left, soaked through.)', 'end', 'note', null, '', 'Ivy leads, Sam two steps behind', c2],
+    ['Thunder.', 'box', 'cue', 'SND', '3', 'Thunder'], ['lights flicker and go out.', 'box', 'cue', 'LX', '3', 'Flicker to black'], ['TOBIAS lights a storm lantern', 'box', 'cue', 'LX', '4', 'Lantern special', c3],
+    ['opens the suitcase.', 'box', 'cue', 'LX', '5', 'Suitcase glow, as the lid lifts'], ['Six forty.', 'end', 'standby', 'LX', '6', 'and SND 4'], ['The horn again, very close.', 'box', 'cue', 'SND', '4', 'Horn, close'], ['There.', 'end', 'cue', 'LX', '6', 'Blackout on “There”']]
+    .forEach(([words, shape, kind, d, number, text, chartId, joined], n) => {
+      // Search page 2 only for lines that belong there.
+      const at = n === 10 ? { ...find('Six forty.'), page: 2, y: 0.07 + (pages[1].findIndex((l) => l.includes('Six forty.')) + 0.86) * lh } : find(words);
+      add('cue', { ...at, ...(shape === 'end' ? { x: at.x + at.w, w: null } : {}), shape, kind, dept: d && D[d], number, text, order: n, ...(chartId ? { chartId } : {}), ...(joined ? { joined } : {}) });
+    });
+  const hl = find('The light is for me.');
+  add('mark', { ...hl, y: hl.y - hl.h, kind: 'highlight', color: HIGHLIGHTS[0][1], order: 1 });
+  add('mark', { kind: 'text', page: 1, x: 0.6, y: hl.y - 0.03, text: 'Pause for the laugh', size: 18, color: '#c9372c', order: 2 });
   return ops;
 }

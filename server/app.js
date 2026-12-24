@@ -10,8 +10,10 @@ const PUBLIC = path.join(ROOT, 'public');
 const NM = path.join(ROOT, 'node_modules');
 const SESSION_DAYS = 90;
 const ROLES = ['viewer', 'editor', 'owner'];
-const TYPES = new Set(['show', 'performer', 'piece', 'chart', 'script', 'dept', 'cue', 'run']);
-const MIMES = new Set(['application/pdf', 'text/plain', 'image/png', 'image/jpeg', 'image/webp']);
+const TYPES = new Set(['show', 'performer', 'piece', 'chart', 'script', 'dept', 'cue', 'run', 'mark', 'folder', 'file']);
+// Types a browser can show without running anything. Everything else is stored as plain bytes and only ever downloads.
+const SAFE = new Set(['application/pdf', 'text/plain', 'image/png', 'image/jpeg', 'image/webp', 'image/gif', 'audio/mpeg', 'audio/mp4', 'audio/x-m4a', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'video/mp4', 'video/webm', 'video/quicktime']);
+const CHUNK = 1024 * 1024;
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 class Fail extends Error { constructor(status, msg) { super(msg); this.status = status; } }
@@ -292,16 +294,83 @@ export function createApp(db) {
   });
 
   api.put('/shows/:id/files/:fid', member('editor'), express.raw({ type: () => true, limit: '40mb' }), async (req, res) => {
-    const mime = String(req.get('X-File-Type') || '');
-    need(ID.test(req.params.fid) && MIMES.has(mime) && Buffer.isBuffer(req.body) && req.body.length, 400, "That file type isn't supported.");
+    const given = String(req.get('X-File-Type') || ''), mime = SAFE.has(given) ? given : 'application/octet-stream';
+    need(ID.test(req.params.fid) && Buffer.isBuffer(req.body) && req.body.length, 400, 'That file is empty.');
     await db.q('insert into files values ($1,$2,$3,$4) on conflict do nothing', [req.params.id, req.params.fid, mime, req.body]);
     res.json({ ok: true });
   });
   api.get('/shows/:id/files/:fid', member('viewer'), async (req, res) => {
-    const [f] = await db.q('select mime, bytes from files where show_id=$1 and id=$2', [req.params.id, req.params.fid]);
-    need(f, 404, 'File not found.');
-    res.set({ 'Content-Type': f.mime, 'Content-Disposition': 'attachment' }).send(Buffer.from(f.bytes));
+    await sendFile(req, res, req.params.id, req.params.fid, 'file', false);
   });
+
+  /* ----- shared files -----
+     Folder and file names are ordinary synced records; the bytes live in `files`.
+     Anyone holding the show's share link can read items that are not marked teamOnly, and nothing else. */
+  async function sendFile(req, res, showId, fid, name, inline) {
+    const [f] = await db.q('select mime, octet_length(bytes) size from files where show_id=$1 and id=$2', [showId, fid]);
+    need(f, 404, 'File not found.');
+    let from = 0, to = f.size - 1;
+    const m = /^bytes=(\d*)-(\d*)$/.exec(req.get('Range') || '');
+    if (m && (m[1] || m[2])) {
+      if (m[1]) { from = Number(m[1]); if (m[2]) to = Math.min(to, Number(m[2])); } else from = Math.max(0, f.size - Number(m[2]));
+      if (from > to) return res.status(416).set('Content-Range', `bytes */${f.size}`).end();
+      res.status(206).set('Content-Range', `bytes ${from}-${to}/${f.size}`);
+    }
+    const plain = name.replace(/[^\w. -]/g, '_'), full = encodeURIComponent(name).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16));
+    res.set({
+      'Content-Type': f.mime === 'text/plain' ? 'text/plain; charset=utf-8' : f.mime, 'Content-Length': to - from + 1, 'Accept-Ranges': 'bytes',
+      'Content-Disposition': `${inline && SAFE.has(f.mime) ? 'inline' : 'attachment'}; filename="${plain}"; filename*=UTF-8''${full}`,
+    });
+    // Read in pieces, so many people opening a large file at once doesn't exhaust a small server's memory.
+    for (let at = from; at <= to && !res.destroyed; at += CHUNK) {
+      const [{ part }] = await db.q('select substring(bytes from $3::int for $4::int) part from files where show_id=$1 and id=$2', [showId, fid, at + 1, Math.min(CHUNK, to - at + 1)]);
+      if (!res.write(Buffer.from(part))) await new Promise((ok) => { const go = () => { res.off('drain', go); res.off('close', go); ok(); }; res.on('drain', go); res.on('close', go); });
+    }
+    res.end();
+  }
+  async function driveItems(showId, publicOnly) {
+    const rows = await db.q("select id, type, data from records where show_id=$1 and type in ('folder','file') and not deleted", [showId]);
+    const all = new Map(rows.map((r) => [r.id, { ...r.data, id: r.id, type: r.type }]));
+    const visible = (item) => {
+      const seen = new Set();
+      for (let x = item; x; x = all.get(x.parent)) {
+        if (x.teamOnly || seen.has(x.id)) return false;
+        seen.add(x.id);
+        if (!x.parent) return true;
+      }
+      return false; // its folder was deleted
+    };
+    return [...all.values()].filter((x) => !publicOnly || visible(x));
+  }
+  const openItem = async (req, res, showId, publicOnly) => {
+    const item = (await driveItems(showId, publicOnly)).find((x) => x.type === 'file' && x.id === req.params.item);
+    need(item, 404, 'This file was removed or is no longer shared.');
+    await sendFile(req, res, showId, String(item.fileId), String(item.name || 'file'), !('download' in req.query));
+  };
+  api.get('/shows/:id/drive/:item', member('viewer'), (req, res) => openItem(req, res, req.params.id, false));
+  api.delete('/shows/:id/drive/:item', member('editor'), async (req, res) => {
+    const item = (await driveItems(req.params.id, false)).find((x) => x.type === 'file' && x.id === req.params.item);
+    if (item) await db.q('delete from files where show_id=$1 and id=$2', [req.params.id, String(item.fileId)]);
+    res.json({ ok: true });
+  });
+  api.get('/shows/:id/share', member('viewer'), async (req, res) => {
+    res.json({ token: (await db.q('select share_token from shows where id=$1', [req.params.id]))[0].share_token });
+  });
+  api.post('/shows/:id/share', member('owner'), async (req, res) => {
+    const token = req.body?.on ? newToken() : null;
+    await db.q('update shows set share_token=$2 where id=$1', [req.params.id, token]);
+    res.json({ token });
+  });
+  const shared = async (token) => {
+    const [s] = await db.q('select id, title from shows where share_token=$1', [token]);
+    need(s, 404, 'This link was turned off or replaced. Ask your stage manager for the new one.');
+    return s;
+  };
+  api.get('/public/:token', async (req, res) => {
+    const s = await shared(req.params.token);
+    res.json({ title: s.title, items: (await driveItems(s.id, true)).map(({ id, type, name, parent, size, mime }) => ({ id, type, name, parent, size, mime })) });
+  });
+  api.get('/public/:token/:item', async (req, res) => openItem(req, res, (await shared(req.params.token)).id, true));
   api.use((req, res) => res.status(404).json({ error: 'Not found.' }));
   app.use('/api', api);
 
@@ -320,7 +389,7 @@ export function createApp(db) {
     if (res.headersSent) return next(err);
     const status = err.status || err.statusCode || 500;
     if (status >= 500) console.error(err);
-    const msg = err instanceof Fail ? err.message : status === 413 ? 'That file is too large (40 MB maximum).' : status >= 500 ? 'Something went wrong on the server.' : 'Bad request.';
+    const msg = err instanceof Fail ? err.message : err.code === '53100' || /size limit/i.test(err.message) ? 'The database is out of space. Delete some files or upgrade its plan.' : status === 413 ? 'That file is too large (40 MB maximum).' : status >= 500 ? 'Something went wrong on the server.' : 'Bad request.';
     res.status(status).json({ error: msg });
   });
   return app;

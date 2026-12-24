@@ -1,7 +1,8 @@
 import { html, useState, useRef, useEffect, useMemo, useStore, useKeys, ask, download } from './ui.js';
 import { getClientId } from './store.js';
 import { Stage, useFileUrl } from './stage.js';
-import { Page, useDoc, usePageWidth, deptMap, cueColor } from './script.js';
+import { Page, useDoc, usePageWidth, deptMap, marginSide } from './script.js';
+import { cueColor } from './overlay.js';
 import { uid, byPlace, byOrder, buildSteps, nextStep, cueLabel, clock, csv } from './logic.js';
 
 const entries = (run) => Object.keys(run).filter((k) => k.startsWith('t:') && run[k]).map((k) => ({ key: k, at: Number(k.slice(2)), ...run[k] })).sort((a, b) => a.at - b.at);
@@ -81,7 +82,7 @@ export function Call({ store, user }) {
   }
   const now = Date.now(), last = steps[pos - 1];
   return html`<div class=${'call' + (dim ? ' dim' : '')}>
-    <section class="call-script">${doc ? html`<div class="pages" ref=${scroller}>${width > 0 && doc.ratios.map((_, i) => html`<${Page} key=${script.fileId + i} doc=${doc} n=${i + 1} width=${width} depts=${depts} cues=${cues.filter((c) => c.page === i + 1)} activeIds=${activeIds} doneIds=${doneIds} />`)}</div>`
+    <section class="call-script">${doc ? html`<div class="pages" ref=${scroller}>${width > 0 && doc.ratios.map((_, i) => html`<${Page} key=${script.fileId + i} doc=${doc} n=${i + 1} width=${width} side=${marginSide(store)} depts=${depts} cues=${cues.filter((c) => c.page === i + 1)} marks=${store.list('mark').filter((m) => m.page === i + 1)} activeIds=${activeIds} doneIds=${doneIds} />`)}</div>`
     : html`<div class="empty"><p>${error || (script ? 'Opening the script…' : 'No script in this show. Call from the list.')}</p></div>`}</section>
     <aside class="caller">
       <div class="clocks"><div><span>Show</span><b>${clock(now - run.startedAt)}</b></div><div><span>${run.breakAt ? 'Break' : run.actAt ? 'This act' : 'Act'}</span><b class=${run.breakAt ? 'brk' : ''}>${clock(now - (run.breakAt || run.actAt || run.startedAt))}</b></div><div><span>Time</span><b>${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</b></div></div>

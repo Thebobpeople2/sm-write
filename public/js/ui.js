@@ -15,18 +15,19 @@ export function useKeys(fn) {
 }
 
 /** Text field that saves on blur or Enter, so each edit is one change and one undo step. */
-export function Field({ label, value, onSave, area, type = 'text', disabled, ...rest }) {
+export function Field({ label, value, onSave, onDraft, area, type = 'text', disabled, ...rest }) {
   const [draft, setDraft] = useState(null);
   const latest = useRef(); latest.current = { draft, value, onSave };
   const commit = () => {
     const { draft: d, value: v, onSave: save } = latest.current;
     if (d != null && d !== String(v ?? '')) save(d);
+    if (d != null) onDraft?.(null);
     latest.current.draft = null; setDraft(null);
   };
   useEffect(() => () => commit(), []);
   const props = {
-    value: draft ?? value ?? '', disabled, onInput: (e) => setDraft(e.target.value), onBlur: commit,
-    onKeyDown: (e) => { if (e.key === 'Enter' && !area) e.target.blur(); if (e.key === 'Escape') { latest.current.draft = null; setDraft(null); } }, ...rest,
+    value: draft ?? value ?? '', disabled, onInput: (e) => { setDraft(e.target.value); onDraft?.(e.target.value); }, onBlur: commit,
+    onKeyDown: (e) => { if (e.key === 'Enter' && !area) e.target.blur(); if (e.key === 'Escape') { latest.current.draft = null; setDraft(null); onDraft?.(null); } }, ...rest,
   };
   return html`<label class="field"><span>${label}</span>${area ? html`<textarea rows="3" ...${props}></textarea>` : html`<input type=${type} ...${props} />`}</label>`;
 }

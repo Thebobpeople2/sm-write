@@ -4,6 +4,7 @@ import { Charts } from './charts.js';
 import { Script } from './script.js';
 import { Call } from './call.js';
 import { Team, ROLE, restore } from './team.js';
+import { Drive, PublicFiles } from './drive.js';
 import { PrintDialog } from './print.js';
 import { sampleOps } from './sample.js';
 import { uid, DEFAULT_DEPTS } from './logic.js';
@@ -91,14 +92,14 @@ function Loaded({ store, tab, chartId, user, signIn }) {
   }, [store]);
   useEffect(() => { document.title = `${store.show.title} · Prompt Corner`; return () => { document.title = 'Prompt Corner'; }; }, [store.show.title]);
   if (store.gone) return html`<div class="empty"><h2>You no longer have access to this show</h2><p>It was deleted, or an owner removed you.</p><a href="#/">Back to shows</a></div>`;
-  const st = store.status, base = `#/show/${store.id}/`, tabs = [['script', 'Script'], ['charts', 'Charts'], ['call', 'Call'], ['team', 'Team']];
+  const st = store.status, base = `#/show/${store.id}/`, tabs = [['script', 'Script'], ['charts', 'Charts'], ['call', 'Call'], ['files', 'Files'], ['team', 'Team']];
   return html`<div class=${'show tab-' + tab}><header class="bar"><a class="home-link" href="#/" aria-label="All shows"><img src="/icon.svg" alt="" width="26" height="26" /></a><b class="title">${store.show.title}</b>
     <nav>${tabs.map(([k, l]) => html`<a href=${base + k} aria-current=${tab === k ? 'page' : undefined}>${l}</a>`)}</nav>
     <span class=${'status ' + st.state} role="status" title=${st.error || ''}>${st.state === 'error' ? st.error : STATUS[st.state]}</span>
     ${st.state === 'signedout' && html`<button onClick=${signIn}>Sign in</button>`}
     ${store.canEdit ? html`<button class="ghost" title="Undo (Ctrl+Z)" disabled=${!store.undoStack.length} onClick=${() => store.undo()}>Undo</button><button class="ghost" title="Redo (Ctrl+Shift+Z)" disabled=${!store.redoStack.length} onClick=${() => store.redo()}>Redo</button>` : html`<span class="tag">View only</span>`}
     <button class="ghost" onClick=${() => setPrinting(true)}>Print</button></header>
-    ${tab === 'charts' ? html`<${Charts} store=${store} chartId=${chart} setChartId=${setChart} />` : tab === 'call' ? html`<${Call} store=${store} user=${user} />` : tab === 'team' ? html`<${Team} store=${store} user=${user} leave=${() => go('/')} />`
+    ${tab === 'charts' ? html`<${Charts} store=${store} chartId=${chart} setChartId=${setChart} />` : tab === 'call' ? html`<${Call} store=${store} user=${user} />` : tab === 'files' ? html`<${Drive} store=${store} />` : tab === 'team' ? html`<${Team} store=${store} user=${user} leave=${() => go('/')} />`
     : html`<${Script} store=${store} openChart=${(c) => { setChart(c); go(`/show/${store.id}/charts`); }} />`}
     ${printing && html`<${PrintDialog} store=${store} onClose=${() => setPrinting(false)} />`}</div>`;
 }
@@ -149,5 +150,11 @@ function App() {
   if (route[0] === 'show' && route[1]) return html`<${ShowPage} key=${route[1]} id=${route[1]} tab=${route[2] || 'script'} user=${st.user} signIn=${signIn} />`;
   return html`<${Home} user=${st.user} signOut=${signOut} signedOut=${st.signedOut} signIn=${signIn} />`;
 }
-render(html`<${App} />`, document.getElementById('app'));
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch((e) => console.warn('Offline mode unavailable:', e));
+// The cast page needs no account, no local database and no offline copy of the app.
+const isPublic = () => location.hash.startsWith('#/files/');
+function Root() {
+  const r = useRoute();
+  return r[0] === 'files' && r[1] ? html`<${PublicFiles} key=${r[1]} token=${r[1]} />` : html`<${App} />`;
+}
+render(html`<${Root} />`, document.getElementById('app'));
+if (!isPublic() && 'serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch((e) => console.warn('Offline mode unavailable:', e));
