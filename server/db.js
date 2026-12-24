@@ -36,6 +36,17 @@ create table if not exists tokens (
   token_hash text primary key, kind text not null, show_id text references shows(id) on delete cascade,
   user_id text references users(id) on delete cascade, role text, expires_at timestamptz not null);
 alter table shows add column if not exists share_token text unique;
+alter table users add column if not exists profile jsonb not null default '{}'::jsonb;
+alter table users add column if not exists avatar bytea;
+create table if not exists messages (
+  seq serial primary key, id text not null unique, channel text not null,
+  user_id text references users(id) on delete set null,
+  body text not null, deleted boolean not null default false,
+  created_at timestamptz not null default now());
+create index if not exists messages_channel on messages (channel, seq);
+create table if not exists chat_reads (
+  user_id text not null references users(id) on delete cascade,
+  channel text not null, seq integer not null, primary key (user_id, channel));
 alter table files alter column bytes set storage external;
 `;
 

@@ -10,7 +10,7 @@ const PUBLIC = path.join(ROOT, 'public');
 const NM = path.join(ROOT, 'node_modules');
 const SESSION_DAYS = 90;
 const ROLES = ['viewer', 'editor', 'owner'];
-const TYPES = new Set(['show', 'performer', 'piece', 'chart', 'script', 'dept', 'cue', 'run', 'mark', 'folder', 'file']);
+const TYPES = new Set(['show', 'performer', 'piece', 'chart', 'script', 'dept', 'cue', 'run', 'mark', 'folder', 'file', 'scene']);
 // Types a browser can show without running anything. Everything else is stored as plain bytes and only ever downloads.
 const SAFE = new Set(['application/pdf', 'text/plain', 'image/png', 'image/jpeg', 'image/webp', 'image/gif', 'audio/mpeg', 'audio/mp4', 'audio/x-m4a', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'video/mp4', 'video/webm', 'video/quicktime']);
 const CHUNK = 1024 * 1024;
@@ -81,14 +81,14 @@ export function createApp(db) {
     const m = /(?:^|;\s*)pc_session=([^;]+)/.exec(req.headers.cookie || '');
     if (m) {
       req.tokenHash = hashToken(m[1]);
-      [req.user] = await db.q(`select u.id, u.email, u.name, u.is_admin from sessions s join users u on u.id=s.user_id
+      [req.user] = await db.q(`select u.id, u.email, u.name, u.is_admin, u.profile from sessions s join users u on u.id=s.user_id
         where s.token_hash=$1 and s.expires_at > now()`, [req.tokenHash]);
     }
     next();
   });
 
   const auth = (req, res, next) => { need(req.user, 401, 'Please sign in.'); next(); };
-  const pub = (u) => ({ id: u.id, email: u.email, name: u.name, isAdmin: u.is_admin });
+  const pub = (u) => ({ id: u.id, email: u.email, name: u.name, isAdmin: u.is_admin, profile: u.profile || {} });
   async function startSession(req, res, userId) {
     const t = newToken();
     await db.q('delete from sessions where expires_at < now()');
@@ -196,6 +196,105 @@ export function createApp(db) {
     res.json({ token: t });
   });
 
+  /* ----- profiles ----- */
+  const text = (v, max) => String(v ?? '').trim().slice(0, max);
+  api.put('/me', auth, async (req, res) => {
+    const b = req.body || {}, name = text(b.name, 80);
+    need(name, 400, 'Enter your name.');
+    const profile = { ...req.user.profile, title: text(b.title, 80), pronouns: text(b.pronouns, 40), phone: text(b.phone, 40), bio: text(b.bio, 600), color: /^#[0-9a-f]{6}$/i.test(b.color || '') ? b.color : null };
+    const [u] = await db.q('update users set name=$2, profile=$3::text::jsonb where id=$1 returning *', [req.user.id, name, JSON.stringify(profile)]);
+    res.json({ user: pub(u) });
+  });
+  api.put('/me/password', auth, async (req, res) => {
+    throttle('pw|' + req.user.id);
+    const [u] = await db.q('select password from users where id=$1', [req.user.id]);
+    need(await checkPassword(String(req.body?.current || '').slice(0, 200), u.password), 400, "Your current password isn't right.");
+    checkNewPassword(req.body?.password);
+    await db.q('update users set password=$2 where id=$1', [req.user.id, await hashPassword(req.body.password)]);
+    await db.q('delete from sessions where user_id=$1 and token_hash<>$2', [req.user.id, req.tokenHash]);
+    attempts.delete('pw|' + req.user.id);
+    res.json({ ok: true });
+  });
+  api.put('/me/avatar', auth, express.raw({ type: () => true, limit: '400kb' }), async (req, res) => {
+    const ok = Buffer.isBuffer(req.body) && req.body[0] === 0xff && req.body[1] === 0xd8;
+    need(ok, 400, "That picture couldn't be used.");
+    const [u] = await db.q("update users set avatar=$2, profile = profile || $3::text::jsonb where id=$1 returning *", [req.user.id, req.body, JSON.stringify({ avatar: Date.now() })]);
+    res.json({ user: pub(u) });
+  });
+  api.delete('/me/avatar', auth, async (req, res) => {
+    const [u] = await db.q("update users set avatar=null, profile = profile - 'avatar' where id=$1 returning *", [req.user.id]);
+    res.json({ user: pub(u) });
+  });
+  // People can see and message only those they share a show with.
+  const TEAMMATES = 'select distinct b.user_id from members a join members b on b.show_id=a.show_id where a.user_id=$1';
+  const knows = async (me, other) => me === other || (await db.q(`select 1 from users where id=$2 and id in (${TEAMMATES})`, [me, other])).length > 0;
+  api.get('/users/:uid', auth, async (req, res) => {
+    need(await knows(req.user.id, req.params.uid), 404, 'No such person.');
+    const { isAdmin, ...u } = pub((await db.q('select * from users where id=$1', [req.params.uid]))[0]);
+    res.json({ user: u });
+  });
+  api.get('/users/:uid/avatar', auth, async (req, res) => {
+    need(await knows(req.user.id, req.params.uid), 404, 'No such person.');
+    const [u] = await db.q('select avatar from users where id=$1', [req.params.uid]);
+    need(u?.avatar, 404, 'No picture.');
+    res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=604800' }).send(Buffer.from(u.avatar));
+  });
+
+  /* ----- chat -----
+     Channels are `show:<id>` for everyone on a show, and `dm:<a>:<b>` (ids sorted) for two people. */
+  async function openChannel(userId, channel, writing) {
+    const [kind, a, b, extra] = String(channel).split(':');
+    if (kind === 'show' && a && b === undefined) need(await roleOf(db.q, a, userId), 404, 'This chat is no longer available.');
+    else {
+      need(kind === 'dm' && a && b && !extra && a < b && (a === userId || b === userId), 404, 'This chat is no longer available.');
+      if (writing) need(await knows(userId, a === userId ? b : a), 403, "You can only message people you share a show with.");
+    }
+  }
+  api.get('/chat', auth, async (req, res) => {
+    const me = req.user.id;
+    const people = await db.q(`select id, name, profile from users where id<>$1 and id in (${TEAMMATES}) order by name`, [me]);
+    const shows = await db.q('select s.id, s.title from shows s join members m on m.show_id=s.id where m.user_id=$1 order by s.title', [me]);
+    const mine = [...shows.map((s) => 'show:' + s.id)];
+    const stats = await db.q(`select m.channel, max(m.seq)::int last, count(*) filter (where m.seq > coalesce(r.seq,0) and m.user_id is distinct from $1 and not m.deleted)::int unread
+      from messages m left join chat_reads r on r.channel=m.channel and r.user_id=$1
+      where m.channel = any($2::text[]) or m.channel like 'dm:' || $1 || ':%' or m.channel like 'dm:%:' || $1 group by m.channel`, [me, mine]);
+    const lasts = stats.length ? await db.q('select m.seq, m.body, m.deleted, m.user_id, m.created_at, u.name from messages m left join users u on u.id=m.user_id where m.seq = any($1::int[])', [stats.map((s) => s.last)]) : [];
+    const others = stats.filter((s) => s.channel.startsWith('dm:')).map((s) => s.channel.split(':').slice(1).find((x) => x !== me));
+    const known = new Map([...people, ...(others.length ? await db.q('select id, name, profile from users where id = any($1::text[])', [others]) : [])].map((p) => [p.id, p]));
+    const info = (channel) => { const s = stats.find((x) => x.channel === channel), m = s && lasts.find((x) => x.seq === s.last); return { unread: s?.unread || 0, last: m ? { seq: m.seq, body: m.deleted ? '' : m.body.slice(0, 120), name: m.name, mine: m.user_id === me, at: m.created_at } : null }; };
+    res.json({
+      channels: [...shows.map((s) => ({ id: 'show:' + s.id, title: s.title, ...info('show:' + s.id) })),
+        ...others.filter((o) => known.has(o)).map((o) => { const id = 'dm:' + [me, o].sort().join(':'); return { id, title: known.get(o).name, person: known.get(o), ...info(id) }; })],
+      people,
+    });
+  });
+  api.get('/chat/messages', auth, async (req, res) => {
+    const channel = String(req.query.channel || ''), before = Number.parseInt(req.query.before, 10) || 2147483647;
+    await openChannel(req.user.id, channel, false);
+    const rows = await db.q(`select m.seq, m.id, m.user_id, m.deleted, case when m.deleted then '' else m.body end body, m.created_at, u.name, u.profile
+      from messages m left join users u on u.id=m.user_id where m.channel=$1 and m.seq<$2 order by m.seq desc limit 60`, [channel, before]);
+    res.json({ messages: rows.reverse(), more: rows.length === 60 });
+  });
+  api.post('/chat/messages', auth, async (req, res) => {
+    const { id, channel } = req.body || {}, body = text(req.body?.body, 4000);
+    need(ID.test(id || '') && body, 400, 'Write a message first.');
+    await openChannel(req.user.id, channel, true);
+    await db.q('insert into messages (id,channel,user_id,body) values ($1,$2,$3,$4) on conflict (id) do nothing', [id, channel, req.user.id, body]);
+    res.json({ ok: true });
+  });
+  api.delete('/chat/messages/:mid', auth, async (req, res) => {
+    const rows = await db.q("update messages set deleted=true, body='' where id=$1 and user_id=$2 returning id", [req.params.mid, req.user.id]);
+    need(rows.length, 404, 'You can only delete your own messages.');
+    res.json({ ok: true });
+  });
+  api.post('/chat/read', auth, async (req, res) => {
+    const { channel, seq } = req.body || {};
+    need(Number.isInteger(seq) && seq >= 0, 400, 'Bad request.');
+    await openChannel(req.user.id, channel, false);
+    await db.q('insert into chat_reads values ($1,$2,$3) on conflict (user_id,channel) do update set seq=greatest(chat_reads.seq, excluded.seq)', [req.user.id, channel, seq]);
+    res.json({ ok: true });
+  });
+
   /* ----- shows ----- */
   api.get('/shows', auth, async (req, res) => {
     res.json({ shows: await db.q('select s.id, s.title, s.rev, m.role from shows s join members m on m.show_id=s.id where m.user_id=$1 order by s.created_at desc', [req.user.id]) });
@@ -211,12 +310,16 @@ export function createApp(db) {
     res.json({ ok: true });
   });
   api.delete('/shows/:id', member('owner'), async (req, res) => {
-    await db.q('delete from shows where id=$1', [req.params.id]);
+    await db.tx(async (q) => {
+      await q('delete from shows where id=$1', [req.params.id]);
+      await q('delete from messages where channel=$1', ['show:' + req.params.id]);
+      await q('delete from chat_reads where channel=$1', ['show:' + req.params.id]);
+    });
     res.json({ ok: true });
   });
 
   api.get('/shows/:id/members', member('viewer'), async (req, res) => {
-    res.json({ members: await db.q('select u.id, u.name, u.email, m.role from members m join users u on u.id=m.user_id where m.show_id=$1 order by u.name', [req.params.id]) });
+    res.json({ members: await db.q('select u.id, u.name, u.email, u.profile, m.role from members m join users u on u.id=m.user_id where m.show_id=$1 order by u.name', [req.params.id]) });
   });
   async function changeMember(showId, uid, role) {
     await db.tx(async (q) => {

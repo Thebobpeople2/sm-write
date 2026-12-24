@@ -43,9 +43,18 @@ test('csv escapes quotes and formulas; positions read correctly', () => {
 });
 test('hiding a layer hides its cues, standbys and tagged marks', () => {
   const v = (rec, ...h) => L.isVisible(rec, new Set(h));
-  assert.equal(v({ kind: 'cue', dept: 'lx' }, 'snd', 'standby'), true);
-  assert.equal(v({ kind: 'standby', dept: 'lx' }, 'standby'), false);
+  assert.equal(v({ kind: 'cue', dept: 'lx' }, 'snd'), true);
+  assert.equal(v({ kind: 'standby', dept: 'lx' }, 'lx'), false);
+  assert.equal(v({ kind: 'text', dept: 'note' }, 'note'), false);
   assert.equal(v({ kind: 'highlight', dept: 'lx' }, 'lx'), false);
   assert.equal(v({ kind: 'text' }, 'lx'), true);
   assert.equal(L.suggestNumber([cue('m', 1, 0.1, { number: '3, 4 & 11' })], 'lx', { page: 2, y: 0 }), '');
+});
+test('scenes step in order, and their lengths leave out breaks', () => {
+  const steps = L.sceneSteps([{ id: 'b', name: '1.2', order: 2 }, { id: 'a', name: '1.1', order: 1 }, { id: 'c', name: '2.1', order: 3, page: 9 }]);
+  assert.deepEqual(steps.map((s) => L.cueLabel(s.cues[0], new Map())), ['1.1', '1.2', '2.1']);
+  assert.equal(L.nextStep(steps, { id: 'a', page: 0, y: 1 }), 1);
+  assert.equal(L.nextStep([steps[0], steps[2]], { id: 'b', page: 0, y: 2 }), 1);
+  const len = L.sceneLengths([{ key: 'x', at: 0, kind: 'scene' }, { key: 'b', at: 60, kind: 'event', event: 'break' }, { key: 'r', at: 90, kind: 'event', event: 'resume' }, { key: 'y', at: 100, kind: 'scene' }], 150);
+  assert.deepEqual([...len], [['x', 70], ['y', 50]]);
 });

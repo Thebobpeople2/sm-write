@@ -85,8 +85,9 @@ export async function sampleOps(showId, depts) {
       add('cue', { ...at, ...(shape === 'end' ? { x: at.x + at.w, w: null } : {}), shape, kind, dept: d && D[d], number, text, order: n, ...(chartId ? { chartId } : {}), ...(joined ? { joined } : {}) });
     });
   const hl = find('The light is for me.');
-  add('mark', { ...hl, y: hl.y - hl.h, kind: 'highlight', color: HIGHLIGHTS[0][1], order: 1 });
-  add('mark', { kind: 'text', page: 1, x: 0.6, y: hl.y - 0.03, text: 'Pause for the laugh', size: 18, color: '#c9372c', order: 2 });
+  add('mark', { ...hl, y: hl.y - hl.h, kind: 'highlight', dept: D.LxQ, color: HIGHLIGHTS[0][1], order: 1 });
+  add('mark', { kind: 'text', dept: D[''], page: 1, x: 0.6, y: hl.y - 0.03, text: 'Pause for the laugh', size: 18, color: '#c9372c', order: 2 });
+  [['1.1 The terminal', 1], ['1.2 The lantern', 2]].forEach(([name, page], n) => add('scene', { name, page, order: n + 1 }));
   ops.push({ id: showId, type: 'show', patch: { marginL: 0.25 } }); // this script's text starts too far left to leave room for cues
   return ops;
 }

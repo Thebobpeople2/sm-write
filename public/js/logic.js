@@ -15,7 +15,7 @@ export const DEFAULT_DEPTS = [
 export const COLORS = ['#c9372c', '#d9730d', '#b7791f', '#3f8f3a', '#0f7f86', '#2563c9', '#7a45c4', '#c02d7a', '#5b6770'];
 
 export function initials(name) {
-  const w = name.trim().split(/\s+/).filter(Boolean);
+  const w = name.replace(/[^\p{L}\p{N}\s]/gu, '').trim().split(/\s+/).filter(Boolean);
   return (w.length > 1 ? w[0][0] + w[w.length - 1][0] : (w[0] || '?').slice(0, 2)).toUpperCase();
 }
 
@@ -35,6 +35,7 @@ export function suggestNumber(cues, deptId, at) {
 
 export function cueLabel(cue, depts) {
   if (cue.kind === 'note') return 'Blocking';
+  if (cue.kind === 'scene') return cue.name;
   const d = depts.get(cue.dept), words = [d ? d.code : '?', cue.number].filter(Boolean).join(' ') || d?.name || 'Cue';
   return cue.kind === 'standby' ? `Stby ${words}` : words;
 }
@@ -44,11 +45,9 @@ export const TEXT_LINE = 1.25; // line height of added text, in font sizes
 /** Added text is sized in points on a page 612 points wide, so it scales with zoom and print. */
 export const textHeight = (m, ratio) => ((m.size || 14) / 612) * TEXT_LINE * String(m.text || ' ').split('\n').length / ratio;
 
-/** Layers a person has hidden: department ids, plus 'standby', 'note', 'text' and 'highlight'. */
+/** Layers a person has hidden: layer ids, plus 'note' for Blocking and 'none' for old marks on no layer. Standbys, text and highlights follow their layer. */
 export function isVisible(rec, hidden) {
-  if (rec.kind === 'cue') return !hidden.has(rec.dept);
-  if (rec.kind === 'standby') return !hidden.has(rec.dept) && !hidden.has('standby');
-  return !hidden.has(rec.kind) && !(rec.dept && hidden.has(rec.dept));
+  return !hidden.has(rec.kind === 'note' ? 'note' : rec.dept || 'none');
 }
 
 /** Things the caller says, in order. A cue marked `joined` goes on the same GO as the one above it. */
@@ -60,6 +59,27 @@ export function buildSteps(cues) {
     else steps.push({ kind: c.kind, cues: [c] });
   }
   return steps;
+}
+
+/** Deleting the first cue of a joined call must not hand the rest of it to the call before. */
+export function deleteCueOps(cues, id) {
+  const next = buildSteps(cues).find((s) => s.cues[0].id === id)?.cues[1];
+  return [{ id, type: 'cue', deleted: true }, ...(next ? [{ id: next.id, type: 'cue', patch: { joined: false } }] : [])];
+}
+
+/** Calling by scene uses the same machinery: each scene is one step, in list order. */
+export const sceneSteps = (scenes) => scenes.slice().sort(byOrder).map((s) => ({ kind: 'scene', cues: [{ id: s.id, kind: 'scene', name: s.name, page: 0, y: s.order, order: 0, goto: s.page }] }));
+/** How long each called scene ran, leaving out breaks. Entries are in time order. */
+export function sceneLengths(entries, endAt) {
+  const out = new Map(); let open = null, paused = 0, since = null;
+  const close = (t) => { if (open) out.set(open.key, t - open.at - paused - (since ? t - since : 0)); };
+  for (const e of entries) {
+    if (e.kind === 'scene') { close(e.at); open = e; paused = 0; since = null; }
+    if (e.event === 'break') since = e.at;
+    if (e.event === 'resume' && since) { paused += e.at - since; since = null; }
+  }
+  close(endAt);
+  return out;
 }
 
 /** Index of the next step to call. `at` is the last cue called, kept with its place so the answer

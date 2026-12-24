@@ -3,12 +3,14 @@
 Stage charts, a prompt script and show calling for a stage management team. It runs in the browser, keeps working offline, and syncs when a connection returns.
 
 - **Script**: import a PDF or paste text, then mark cues, standbys and blocking with a box or an end mark. The cue text and its marker move separately. Add text at any size, highlight in six colours, and widen the page margins if you need room.
-- **Layers**: click a layer to add a cue on it. Hide departments, standbys, blocking, text or highlights, on screen and in print.
+- **Layers**: click a layer to add a cue on it. Standbys, text and highlights belong to the layer they were made on, and hide and print with it.
 - **Charts**: place cast and set pieces on a scaled stage over your ground plan. See moves between charts and any performer's track.
-- **Call**: standby and GO with the space bar, show and act clocks, break timing, a run report. Teammates can follow live.
+- **Call**: standby and GO with the space bar, show and act clocks, break timing, a run report. Call by cue, or only by scene with no cues or script. Teammates can follow live.
 - **Files**: folders and files for the show. Editors manage them; cast and crew preview them with a link and no account. Mark items Team only to keep them off the link.
 - **Team**: owners, editors and view-only members, who join by invite link.
-- **Print**: prompt book, charts and cue sheets, or save any of them as a PDF.
+- **Profiles and chat**: a picture, role and colour for each person, a chat for each show, and direct messages between people who share a show. Chat needs a connection.
+- **Phones**: read and download the script, call the show and chat.
+- **Print and download**: the script with its cues as a PDF, charts and cue sheets, or save any of them as a PDF.
 
 This app does not trigger lighting or sound equipment. It shows the caller what to say, and when.
 
@@ -58,4 +60,4 @@ The site admin can make a reset link on the Team tab. If the admin is locked out
 
 ## Tests
 
-`npm test` covers the server and shared logic. `test/e2e.mjs` drives the whole app in a browser (needs Playwright, and a server on an empty database).
+`npm test` covers the server and shared logic. `test/e2e.mjs` and `test/e2e-more.mjs` drive the whole app in a browser (each needs Playwright, and a server on its own empty database).

@@ -53,6 +53,12 @@ const get = (store, key) => wrap(db.transaction(store).objectStore(store).get(ke
 async function put(store, value) { const t = db.transaction(store, 'readwrite'); t.objectStore(store).put(value); await done(t); }
 
 export const localShows = () => all('shows');
+/** What the show list needs: each show with its title, image, theatre, director and dates. */
+export async function showCards() {
+  const out = [];
+  for (const s of await localShows()) { const r = await get('records', [s.id, s.id]); out.push({ ...s, show: { ...r?.data, title: r?.data?.title || s.title } }); }
+  return out;
+}
 export async function unsyncedCount() {
   const files = (await all('files')).filter((f) => f.pending).length;
   return (await wrap(db.transaction('outbox').objectStore('outbox').count())) + files + (await localShows()).filter((s) => s.pendingCreate).length;
@@ -221,7 +227,7 @@ class ShowStore {
   }
   /** Keep scripts and ground plans on this device so they open without a connection. */
   async fetchFiles() {
-    const ids = [...this.list('script').map((s) => s.fileId), this.show.planFile].filter(Boolean);
+    const ids = [...this.list('script').map((s) => s.fileId), this.show.planFile, this.show.poster].filter(Boolean);
     for (const id of ids) await getFile(this.id, id).catch(() => {});
   }
 }

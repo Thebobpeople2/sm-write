@@ -108,6 +108,33 @@ test('the share link shows only what is shared', async () => {
   assert.equal((await stranger('GET', `/public/${next}`)).status, 404); assert.equal((await stranger('GET', '/public/null')).status, 404);
 });
 
+test('chat reaches teammates only, and profiles stay inside the team', async () => {
+  await owner('POST', '/shows', { id: 'c1', title: 'Chatty' });
+  const { token } = (await owner('POST', '/shows/c1/invites', { role: 'viewer' })).body, pal = client();
+  const palId = (await pal('POST', `/invite/${token}`, acct('pal'))).body.user.id, ownId = (await owner('GET', '/me')).body.user.id;
+  await owner('POST', '/shows', { id: 'c2', title: 'Elsewhere' });
+  const out = client(); await out('POST', `/invite/${(await owner('POST', '/shows/c2/invites', { role: 'editor' })).body.token}`, acct('out'));
+  const say = (c, id, channel, body) => c('POST', '/chat/messages', { id, channel, body }), dm = 'dm:' + [ownId, palId].sort().join(':');
+  assert.equal((await say(pal, 'm1', 'show:c1', 'Hello all')).status, 200); await say(pal, 'm1', 'show:c1', 'Hello all');
+  assert.equal((await say(pal, 'm2', dm, 'Just you')).status, 200);
+  assert.equal((await say(out, 'm3', 'show:c1', 'hi')).status, 404);
+  assert.equal((await out('GET', `/chat/messages?channel=${dm}`)).status, 404);
+  assert.equal((await say(pal, 'm4', 'dm:' + [palId, (await out('GET', '/me')).body.user.id].sort().join(':'), 'x')).status, 403);
+  let list = (await owner('GET', '/chat')).body.channels; const ch = (id) => list.find((c) => c.id === id);
+  assert.equal(ch('show:c1').unread, 1); assert.equal(ch(dm).unread, 1); assert.equal(ch(dm).title, 'pal');
+  const got = (await owner('GET', '/chat/messages?channel=show:c1')).body.messages; assert.equal(got.length, 1);
+  await owner('POST', '/chat/read', { channel: 'show:c1', seq: got[0].seq }); list = (await owner('GET', '/chat')).body.channels; assert.equal(ch('show:c1').unread, 0);
+  assert.equal((await owner('DELETE', '/chat/messages/m1')).status, 404); assert.equal((await pal('DELETE', '/chat/messages/m1')).status, 200);
+  assert.equal((await owner('GET', '/chat/messages?channel=show:c1')).body.messages[0].body, '');
+  const me = (await pal('PUT', '/me', { name: 'Pal P', title: 'ASM', color: 'red;' })).body.user; assert.equal(me.name, 'Pal P'); assert.equal(me.profile.title, 'ASM'); assert.equal(me.profile.color, null);
+  assert.equal((await pal('PUT', '/me/avatar', new Uint8Array([60, 115]))).status, 400);
+  assert.equal((await pal('PUT', '/me/avatar', new Uint8Array([255, 216, 255, 1]))).status, 200);
+  assert.equal((await owner('GET', `/users/${palId}/avatar`)).status, 200); assert.equal((await out('GET', `/users/${palId}`)).status, 404); assert.equal((await out('GET', `/users/${palId}/avatar`)).status, 404);
+  const seen = JSON.stringify((await owner('GET', `/users/${palId}`)).body); assert.ok(!/password|avatar":\{/.test(seen));
+  assert.equal((await pal('PUT', '/me/password', { current: 'wrong', password: 'another long one' })).status, 400);
+  assert.equal((await pal('PUT', '/me/password', { current: 'correct horse', password: 'another long one' })).status, 200); assert.equal((await pal('GET', '/shows')).status, 200);
+});
+
 test('the last owner stays, and resets sign everyone out', async () => {
   const people = (await owner('GET', '/shows/s1/members')).body.members;
   const id = (n) => people.find((p) => p.name === n).id;

@@ -1,10 +1,13 @@
 import { html, render, useState, useEffect, useStore, Field, Modal, ask, toast, pickFile } from './ui.js';
-import { api, openLocal, wipeLocal, localShows, refreshShowList, createShow, openShow, closeAll, unsyncedCount } from './store.js';
+import { api, openLocal, wipeLocal, localShows, showCards, refreshShowList, createShow, openShow, closeAll, unsyncedCount } from './store.js';
 import { Charts } from './charts.js';
 import { Script } from './script.js';
 import { Call } from './call.js';
 import { Team, ROLE, restore } from './team.js';
 import { Drive, PublicFiles } from './drive.js';
+import { ShowSettings, Poster, runDates } from './settings.js';
+import { Avatar, ProfilePage, applyColor } from './profile.js';
+import { ChatLink, ChatPage, resetChat } from './chat.js';
 import { PrintDialog } from './print.js';
 import { sampleOps } from './sample.js';
 import { uid, DEFAULT_DEPTS } from './logic.js';
@@ -36,9 +39,12 @@ function Account({ mode, onDone, token, invite, onSwitch }) {
     ${mode === 'login' && html`<p class="hint">Forgot your password? Ask your site admin for a reset link.</p>`}</form></main>`;
 }
 
-function Home({ user, signOut, signedOut, signIn }) {
+const Me = ({ user }) => html`<a class="me" href="#/me" aria-label="Your profile"><${Avatar} person=${user} size=${30} /></a>`;
+const TopBar = ({ user }) => html`<header class="bar"><a class="home-link" href="#/"><img src="/icon.svg" alt="" width="26" height="26" /><b>Prompt Corner</b></a><span class="grow"></span><${ChatLink} /><${Me} user=${user} /></header>`;
+
+function Home({ user, signedOut, signIn }) {
   const [shows, setShows] = useState(null), [offline, setOffline] = useState(false), [making, setMaking] = useState(false), [title, setTitle] = useState('');
-  const load = async () => setShows((await localShows()).sort((a, b) => (a.sort ?? -1) - (b.sort ?? -1)));
+  const load = async () => setShows((await showCards()).sort((a, b) => (a.sort ?? -1) - (b.sort ?? -1)));
   useEffect(() => {
     let live = true;
     (async () => {
@@ -56,11 +62,11 @@ function Home({ user, signOut, signedOut, signIn }) {
   async function create(e) { e.preventDefault(); if (!title.trim()) return; const s = await createShow(title.trim(), depts); s.sync(); go(`/show/${s.id}/script`); }
   async function sample() { const d = depts(), s = await createShow('The Last Ferry (example)', () => d); s.mutate(await sampleOps(s.id, d.map((x) => ({ id: x.id, code: x.patch.code }))), { undo: false }); await s.flush(); s.sync(); go(`/show/${s.id}/script`); }
   async function bring() { const f = await pickFile('.promptcorner,application/json'); if (!f) return; try { const s = await restore(f); s.sync(); go(`/show/${s.id}/script`); } catch (e) { toast(e.message); } }
-  return html`<div class="home"><header class="bar"><img src="/icon.svg" alt="" width="26" height="26" /><b class="grow">Prompt Corner</b><span>${user.name}</span><button class="ghost" onClick=${signOut}>Sign out</button></header>
+  return html`<div class="home"><${TopBar} user=${user} />
     ${signedOut && html`<div class="banner">You've been signed out. Your work is still on this device. <button onClick=${signIn}>Sign in to sync</button></div>`}
     <main><div class="home-head"><h1>Shows</h1><button onClick=${bring}>Restore a backup</button><button class="primary" onClick=${() => setMaking(true)}>New show</button></div>
     ${offline && html`<p class="hint">You're offline. These shows are stored on this device and will sync when you reconnect.</p>`}
-    ${shows && (shows.length ? html`<ul class="shows">${shows.map((s) => html`<li key=${s.id}><a href=${`#/show/${s.id}/script`}><b>${s.title}</b><span>${ROLE[s.role]}</span></a></li>`)}</ul>` : html`<div class="empty"><h2>Start your first show</h2><p>Or open the example: a two-page scene with cues and charts already in place.</p><div class="row"><button class="primary" onClick=${() => setMaking(true)}>New show</button><button onClick=${sample}>Open the example</button></div></div>`)}
+    ${shows && (shows.length ? html`<ul class="shows">${shows.map((s) => html`<li key=${s.id}><a href=${`#/show/${s.id}/script`}><${Poster} showId=${s.id} show=${s.show} /><div class="info"><b>${s.show.title}</b>${s.show.theatre && html`<span>${s.show.theatre}</span>`}${s.show.director && html`<span>Directed by ${s.show.director}</span>`}${runDates(s.show) && html`<span>${runDates(s.show)}</span>`}</div></a><footer><small>${ROLE[s.role]}</small><a class="settings-link" href=${`#/show/${s.id}/settings`} aria-label=${`Settings for ${s.show.title}`}>Settings</a></footer></li>`)}</ul>` : html`<div class="empty"><h2>Start your first show</h2><p>Or open the example: a two-page scene with cues and charts already in place.</p><div class="row"><button class="primary" onClick=${() => setMaking(true)}>New show</button><button onClick=${sample}>Open the example</button></div></div>`)}
     ${shows?.length > 0 && html`<button class="ghost" onClick=${sample}>Add the example show</button>`}</main>
     ${making && html`<${Modal} title="New show" onClose=${() => setMaking(false)}><form onSubmit=${create}><label class="field"><span>Title</span><input autofocus required maxlength="120" value=${title} onInput=${(e) => setTitle(e.target.value)} /></label><footer><button class="primary">Create show</button></footer></form><//>`}</div>`;
 }
@@ -92,15 +98,15 @@ function Loaded({ store, tab, chartId, user, signIn }) {
   }, [store]);
   useEffect(() => { document.title = `${store.show.title} · Prompt Corner`; return () => { document.title = 'Prompt Corner'; }; }, [store.show.title]);
   if (store.gone) return html`<div class="empty"><h2>You no longer have access to this show</h2><p>It was deleted, or an owner removed you.</p><a href="#/">Back to shows</a></div>`;
-  const st = store.status, base = `#/show/${store.id}/`, tabs = [['script', 'Script'], ['charts', 'Charts'], ['call', 'Call'], ['files', 'Files'], ['team', 'Team']];
+  const st = store.status, base = `#/show/${store.id}/`, tabs = [['script', 'Script'], ['charts', 'Charts'], ['call', 'Call'], ['files', 'Files'], ['team', 'Team'], ['settings', 'Settings']];
   return html`<div class=${'show tab-' + tab}><header class="bar"><a class="home-link" href="#/" aria-label="All shows"><img src="/icon.svg" alt="" width="26" height="26" /></a><b class="title">${store.show.title}</b>
     <nav>${tabs.map(([k, l]) => html`<a href=${base + k} aria-current=${tab === k ? 'page' : undefined}>${l}</a>`)}</nav>
     <span class=${'status ' + st.state} role="status" title=${st.error || ''}>${st.state === 'error' ? st.error : STATUS[st.state]}</span>
     ${st.state === 'signedout' && html`<button onClick=${signIn}>Sign in</button>`}
-    ${store.canEdit ? html`<button class="ghost" title="Undo (Ctrl+Z)" disabled=${!store.undoStack.length} onClick=${() => store.undo()}>Undo</button><button class="ghost" title="Redo (Ctrl+Shift+Z)" disabled=${!store.redoStack.length} onClick=${() => store.redo()}>Redo</button>` : html`<span class="tag">View only</span>`}
-    <button class="ghost" onClick=${() => setPrinting(true)}>Print</button></header>
-    ${tab === 'charts' ? html`<${Charts} store=${store} chartId=${chart} setChartId=${setChart} />` : tab === 'call' ? html`<${Call} store=${store} user=${user} />` : tab === 'files' ? html`<${Drive} store=${store} />` : tab === 'team' ? html`<${Team} store=${store} user=${user} leave=${() => go('/')} />`
-    : html`<${Script} store=${store} openChart=${(c) => { setChart(c); go(`/show/${store.id}/charts`); }} />`}
+    ${store.canEdit ? html`<button class="ghost" title="Undo (Ctrl+Z)" disabled=${!store.undoStack.length} onClick=${() => store.undo()}>Undo</button><button class="ghost wide-only" title="Redo (Ctrl+Shift+Z)" disabled=${!store.redoStack.length} onClick=${() => store.redo()}>Redo</button>` : html`<span class="tag">View only</span>`}
+    <button class="ghost wide-only" onClick=${() => setPrinting(true)}>Print</button><${ChatLink} /><${Me} user=${user} /></header>
+    ${tab === 'charts' ? html`<${Charts} store=${store} chartId=${chart} setChartId=${setChart} />` : tab === 'call' ? html`<${Call} store=${store} user=${user} />` : tab === 'files' ? html`<${Drive} store=${store} />` : tab === 'settings' ? html`<${ShowSettings} store=${store} user=${user} leave=${() => go('/')} />` : tab === 'team' ? html`<${Team} store=${store} user=${user} leave=${() => go('/')} />`
+    : html`<${Script} store=${store} onDownload=${() => setPrinting(true)} openChart=${(c) => { setChart(c); go(`/show/${store.id}/charts`); }} />`}
     ${printing && html`<${PrintDialog} store=${store} onClose=${() => setPrinting(false)} />`}</div>`;
 }
 
@@ -108,7 +114,7 @@ function App() {
   const route = useRoute(), [st, setSt] = useState({ phase: 'boot' });
   async function enter(user, showId) {
     const old = saved();
-    if (old && old.id !== user.id) closeAll();
+    if (old && old.id !== user.id) { closeAll(); resetChat(); }
     localStorage.setItem('pc-user', JSON.stringify(user));
     await openLocal(user.id);
     setSt({ phase: 'in', user });
@@ -135,6 +141,8 @@ function App() {
     closeAll(); await wipeLocal(); localStorage.removeItem('pc-user'); location.hash = '/'; location.reload();
   }
   const signIn = () => setSt((s) => ({ ...s, phase: 'login' }));
+  useEffect(() => applyColor(st.user), [st.user?.profile?.color]);
+  const onUser = (user) => { localStorage.setItem('pc-user', JSON.stringify(user)); setSt((s) => ({ ...s, user })); };
   if (st.phase === 'boot') return null;
   if (route[0] === 'reset') return html`<${Account} mode="reset" token=${route[1]} onDone=${(r) => enter(r.user)} />`;
   if (joining && st.phase !== 'setup') {
@@ -147,8 +155,10 @@ function App() {
   if (st.phase === 'setup' || st.phase === 'login') return html`<${Account} key=${st.phase} mode=${st.phase} onDone=${(r) => enter(r.user)} />`;
   if (st.phase === 'offline') return html`<main class="door"><div><h1>Can't connect</h1><p>${st.message}</p><p class="hint">Sign in once on this device while online. After that, your shows open without a connection.</p><button class="primary" onClick=${boot}>Try again</button></div></main>`;
   if (st.phase === 'nostorage') return html`<main class="door"><div><h1>This browser is blocking storage</h1><p>Prompt Corner keeps your shows on this device so they work offline. Leave private browsing or allow site data, then reload.</p></div></main>`;
+  if (route[0] === 'me') return html`<div class="home"><${TopBar} user=${st.user} /><${ProfilePage} user=${st.user} onUser=${onUser} signOut=${signOut} /></div>`;
+  if (route[0] === 'chat') return html`<div class="show"><${TopBar} user=${st.user} /><${ChatPage} me=${st.user} channel=${route[1] ? decodeURIComponent(route[1]) : null} /></div>`;
   if (route[0] === 'show' && route[1]) return html`<${ShowPage} key=${route[1]} id=${route[1]} tab=${route[2] || 'script'} user=${st.user} signIn=${signIn} />`;
-  return html`<${Home} user=${st.user} signOut=${signOut} signedOut=${st.signedOut} signIn=${signIn} />`;
+  return html`<${Home} user=${st.user} signedOut=${st.signedOut} signIn=${signIn} />`;
 }
 // The cast page needs no account, no local database and no offline copy of the app.
 const isPublic = () => location.hash.startsWith('#/files/');

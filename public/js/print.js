@@ -3,6 +3,7 @@ import { getFile } from './store.js';
 import { loadScript } from './doc.js';
 import { Stage } from './stage.js';
 import { theScript, deptMap } from './script.js';
+import { downloadScript, downloadMarked } from './scriptpdf.js';
 import { Overlay, settle, margins, pageTotal } from './overlay.js';
 import { Layers, useLayers } from './layers.js';
 import { byOrder, byPlace, cueLabel, isVisible } from './logic.js';
@@ -48,10 +49,12 @@ export function PrintDialog({ store, onClose }) {
     }
     await run(html`${pages}`, false, urls);
   });
-  return html`<${Modal} title="Print or save as PDF" onClose=${onClose}><p class="hint">Your browser's print window opens. Choose “Save as PDF” there for a file.</p>
+  return html`<${Modal} title="Print or download" onClose=${onClose}><p class="hint">The first two download straight away. For the rest, your browser's print window opens. Choose “Save as PDF” there for a file.</p>
     ${busy ? html`<p role="status">${busy}</p>` : html`<div class="choices">
-      <button disabled=${!script} onClick=${printBook}><b>Prompt book</b><span>${script ? 'Every script page, with the layers you choose' : 'Add a script first'}</span></button>
-      <button disabled=${!charts.length} onClick=${printCharts}><b>Stage charts</b><span>${charts.length ? `${charts.length} ${charts.length === 1 ? 'page' : 'pages'}, one chart on each` : 'Add a chart first'}</span></button>
-      <button disabled=${!cues.length} onClick=${printCues}><b>Cue sheet</b><span>${cues.length ? 'A table of cues in order' : 'Add cues first'}</span></button></div>
-      <label class="field"><span>Cue sheet for</span><select value=${dept} onChange=${(e) => setDept(e.target.value)}><option value="">Every layer ticked below</option>${[...depts.values()].sort(byOrder).map((d) => html`<option value=${d.id}>${d.name}</option>`)}</select></label><details class="print-layers" open=${hidden.size > 0}><summary><b>Layers to print</b> <small>${hidden.size ? `${hidden.size} hidden` : 'All'}</small></summary><${Layers} store=${store} hidden=${hidden} setHidden=${setHidden} /></details>`}<//>`;
+      <button disabled=${!script} onClick=${() => go(() => downloadMarked(store, script, depts, hidden, (n, all) => setBusy(`Preparing page ${n} of ${all}…`)))}><b>Script with cues (PDF)</b><span>${script ? 'Every page, with the layers you choose' : 'Add a script first'}</span></button>
+      <button disabled=${!script} onClick=${() => go(() => downloadScript(store, script))}><b>Script file</b><span>${script ? 'Download the script as it was added, without cues' : 'Add a script first'}</span></button>
+      <button disabled=${!script} onClick=${printBook}><b>Print the script with cues</b><span>${script ? 'Every script page, with the layers you choose' : 'Add a script first'}</span></button>
+      <button disabled=${!charts.length} onClick=${printCharts}><b>Print stage charts</b><span>${charts.length ? `${charts.length} ${charts.length === 1 ? 'page' : 'pages'}, one chart on each` : 'Add a chart first'}</span></button>
+      <button disabled=${!cues.length} onClick=${printCues}><b>Print a cue sheet</b><span>${cues.length ? 'A table of cues in order' : 'Add cues first'}</span></button></div>
+      <label class="field"><span>Cue sheet for</span><select value=${dept} onChange=${(e) => setDept(e.target.value)}><option value="">Every layer ticked below</option>${[...depts.values()].sort(byOrder).map((d) => html`<option value=${d.id}>${d.name}</option>`)}</select></label><details class="print-layers" open=${hidden.size > 0}><summary><b>Layers to include</b> <small>${hidden.size ? `${hidden.size} hidden` : 'All'}</small></summary><${Layers} store=${store} hidden=${hidden} setHidden=${setHidden} /></details>`}<//>`;
 }
