@@ -87,6 +87,8 @@ export function createApp(db) {
     next();
   });
 
+  /** Remembers which locked files this browser has the password for, with or without an account. */
+  const fileKey = (req) => { const m = /(?:^|;\s*)pc_files=([^;]+)/.exec(req.headers.cookie || ''); return m && hashToken(m[1]); };
   const auth = (req, res, next) => { need(req.user, 401, 'Please sign in.'); next(); };
   const pub = (u) => ({ id: u.id, email: u.email, name: u.name, isAdmin: u.is_admin, profile: u.profile || {} });
   async function startSession(req, res, userId) {
@@ -143,7 +145,8 @@ export function createApp(db) {
   });
   api.post('/logout', async (req, res) => {
     if (req.tokenHash) await db.q('delete from sessions where token_hash=$1', [req.tokenHash]);
-    res.clearCookie('pc_session', { path: '/' });
+    if (fileKey(req)) await db.q('delete from unlocks where key_hash=$1', [fileKey(req)]);
+    res.clearCookie('pc_session', { path: '/' }); res.clearCookie('pc_files', { path: '/' });
     res.json({ ok: true });
   });
 
@@ -375,7 +378,7 @@ export function createApp(db) {
       need(show, 404, 'This show was deleted.');
       let rev = show.rev;
       const last = (await q('select last_seq from sync_clients where show_id=$1 and client_id=$2', [showId, clientId]))[0]?.last_seq ?? -1;
-      const fresh = ops.filter((o) => o.seq > last);
+      const fresh = await guardDrive(q, req, showId, ops.filter((o) => o.seq > last));
       if (fresh.length) {
         rev++;
         for (const o of fresh) {
@@ -403,6 +406,8 @@ export function createApp(db) {
     res.json({ ok: true });
   });
   api.get('/shows/:id/files/:fid', member('viewer'), async (req, res) => {
+    // Files in the Files tab may be locked, so they open only through /drive.
+    need(!(await db.q("select 1 from records where show_id=$1 and type='file' and data->>'fileId'=$2", [req.params.id, req.params.fid])).length, 404, 'File not found.');
     await sendFile(req, res, req.params.id, req.params.fid, 'file', false);
   });
 
@@ -431,28 +436,91 @@ export function createApp(db) {
     }
     res.end();
   }
-  async function driveItems(showId, publicOnly) {
-    const rows = await db.q("select id, type, data from records where show_id=$1 and type in ('folder','file') and not deleted", [showId]);
-    const all = new Map(rows.map((r) => [r.id, { ...r.data, id: r.id, type: r.type }]));
-    const visible = (item) => {
-      const seen = new Set();
-      for (let x = item; x; x = all.get(x.parent)) {
-        if (x.teamOnly || seen.has(x.id)) return false;
-        seen.add(x.id);
-        if (!x.parent) return true;
-      }
-      return false; // its folder was deleted
+  /** Every folder and file of a show, with what this browser may open. Deleted folders count, so deleting one never unlocks what was inside. */
+  async function loadDrive(q, req, showId) {
+    const rows = await q("select id, type, data, deleted from records where show_id=$1 and type in ('folder','file')", [showId]);
+    const locks = new Set((await q('select item_id from locks where show_id=$1', [showId])).map((r) => r.item_id)), key = fileKey(req);
+    const open = new Set(locks.size && key ? (await q('select item_id from unlocks where show_id=$1 and key_hash=$2 and expires_at > now()', [showId, key])).map((r) => r.item_id) : []);
+    const all = new Map(rows.map((r) => [r.id, { ...r.data, id: r.id, type: r.type, deleted: r.deleted }]));
+    const chain = (item) => { const out = new Set(); for (let x = item; x && !out.has(x); x = all.get(x.parent)) out.add(x); return [...out]; };
+    const shut = (x) => locks.has(x.id) && !open.has(x.id);
+    return {
+      all, locks, open,
+      items: [...all.values()].filter((x) => !x.deleted),
+      blocked: (item) => chain(item).some(shut),
+      hidden: (item) => chain(item).slice(1).some(shut), // inside something locked
+      shared: (item) => { const c = chain(item); return !c.at(-1).parent && !c.some((x) => x.teamOnly || x.deleted); },
     };
-    return [...all.values()].filter((x) => !publicOnly || visible(x));
+  }
+  /** Changes sent by sync must not be a way round a lock: no moving or deleting locked items, and no borrowing their bytes. */
+  async function guardDrive(q, req, showId, ops) {
+    if (!ops.length) return ops;
+    const known = new Set((await q("select id from records where show_id=$1 and type in ('folder','file') and id = any($2::text[])", [showId, ops.map((o) => o.id)])).map((r) => r.id));
+    const about = (o) => known.has(o.id) || o.type === 'folder' || o.type === 'file';
+    if (!ops.some(about)) return ops;
+    const d = await loadDrive(q, req, showId), out = [];
+    for (const o of ops) {
+      if (!about(o)) { out.push(o); continue; }
+      const { locked, ...patch } = o.patch, cur = d.all.get(o.id); let { deleted } = o;
+      if (cur && d.blocked(cur)) { delete patch.parent; delete patch.fileId; deleted = undefined; }
+      if ('fileId' in patch && patch.fileId !== cur?.fileId) {
+        if ([...d.all.values()].some((x) => x.id !== o.id && x.fileId === patch.fileId)) delete patch.fileId;
+        else if (cur?.fileId) await q('delete from files where show_id=$1 and id=$2', [showId, String(cur.fileId)]); // replaced by a new version
+      }
+      d.all.set(o.id, { type: o.type, ...cur, ...patch, id: o.id, deleted: deleted ?? cur?.deleted ?? false });
+      out.push({ ...o, patch, deleted });
+    }
+    return out;
   }
   const openItem = async (req, res, showId, publicOnly) => {
-    const item = (await driveItems(showId, publicOnly)).find((x) => x.type === 'file' && x.id === req.params.item);
-    need(item, 404, 'This file was removed or is no longer shared.');
+    const d = await loadDrive(db.q, req, showId), item = d.items.find((x) => x.type === 'file' && x.id === req.params.item);
+    need(item && (!publicOnly || d.shared(item)), 404, 'This file was removed or is no longer shared.');
+    need(!d.blocked(item), 403, 'This is locked. Go back to Files and enter its password.');
     await sendFile(req, res, showId, String(item.fileId), String(item.name || 'file'), !('download' in req.query));
   };
+  async function unlockItem(req, res, showId, publicOnly) {
+    const d = await loadDrive(db.q, req, showId), item = d.items.find((x) => x.id === req.params.item);
+    need(item && (!publicOnly || d.shared(item)), 404, 'This was removed or is no longer shared.');
+    need(!d.hidden(item), 403, 'The folder it is in is locked too. Open that first.');
+    const slot = `lock|${req.ip}|${showId}|${item.id}`; throttle(slot);
+    const [l] = await db.q('select password from locks where show_id=$1 and item_id=$2', [showId, item.id]);
+    if (l) {
+      need(await checkPassword(String(req.body?.password || '').slice(0, 200), l.password), 403, "That password isn't right.");
+      let key = fileKey(req);
+      if (!key) { const t = newToken(); key = hashToken(t); res.cookie('pc_files', t, { httpOnly: true, sameSite: 'lax', secure: req.secure, maxAge: 864e5, path: '/' }); }
+      await db.q('delete from unlocks where expires_at < now()');
+      // Only while the password just checked is still the one in force.
+      await db.q(`insert into unlocks select $1, show_id, item_id, now() + interval '12 hours' from locks where show_id=$2 and item_id=$3 and password=$4
+        on conflict (key_hash, show_id, item_id) do update set expires_at=excluded.expires_at`, [key, showId, item.id, l.password]);
+    }
+    attempts.delete(slot);
+    res.json({ ok: true });
+  }
+  api.get('/shows/:id/unlocked', member('viewer'), async (req, res) => {
+    res.json({ open: [...(await loadDrive(db.q, req, req.params.id)).open] });
+  });
   api.get('/shows/:id/drive/:item', member('viewer'), (req, res) => openItem(req, res, req.params.id, false));
+  api.post('/shows/:id/drive/:item/unlock', member('viewer'), (req, res) => unlockItem(req, res, req.params.id, false));
+  /** Set, change or remove a password. Someone who can't open the item can't change its lock, except an owner removing it. */
+  api.put('/shows/:id/drive/:item/lock', member('editor'), async (req, res) => {
+    const id = req.params.id, given = req.body?.password, password = given == null ? null : String(given);
+    need(password === null || (password.length >= 4 && password.length <= 200), 400, 'Use a password of at least 4 characters.');
+    const hash = password && await hashPassword(password);
+    await db.tx(async (q) => {
+      await q('select 1 from shows where id=$1 for update', [id]);
+      const d = await loadDrive(q, req, id), item = d.items.find((x) => x.id === req.params.item);
+      need(item, 404, 'This was removed.');
+      need(!d.blocked(item) || (password === null && req.role === 'owner'), 403, 'Enter the current password first.');
+      await q('delete from locks where show_id=$1 and item_id=$2', [id, item.id]); // also forgets everyone who had opened it
+      if (hash) await q('insert into locks values ($1,$2,$3)', [id, item.id, hash]);
+      const [{ rev }] = await q('update shows set rev=rev+1 where id=$1 returning rev', [id]);
+      await q('update records set data = data || $3::text::jsonb, rev=$4 where show_id=$1 and id=$2', [id, item.id, JSON.stringify({ locked: !!hash }), rev]);
+    });
+    res.json({ ok: true });
+  });
   api.delete('/shows/:id/drive/:item', member('editor'), async (req, res) => {
-    const item = (await driveItems(req.params.id, false)).find((x) => x.type === 'file' && x.id === req.params.item);
+    const d = await loadDrive(db.q, req, req.params.id), item = d.items.find((x) => x.type === 'file' && x.id === req.params.item);
+    need(!item || !d.blocked(item), 403, 'This is locked. Enter its password first.');
     if (item) await db.q('delete from files where show_id=$1 and id=$2', [req.params.id, String(item.fileId)]);
     res.json({ ok: true });
   });
@@ -471,8 +539,10 @@ export function createApp(db) {
   };
   api.get('/public/:token', async (req, res) => {
     const s = await shared(req.params.token);
-    res.json({ title: s.title, items: (await driveItems(s.id, true)).map(({ id, type, name, parent, size, mime }) => ({ id, type, name, parent, size, mime })) });
+    const d = await loadDrive(db.q, req, s.id);
+    res.json({ title: s.title, open: [...d.open], items: d.items.filter((x) => d.shared(x) && !d.hidden(x)).map(({ id, type, name, parent, size, mime, note, star, addedAt }) => ({ id, type, name, parent, size, mime, note, star, addedAt, locked: d.locks.has(id) })) });
   });
+  api.post('/public/:token/:item/unlock', async (req, res) => unlockItem(req, res, (await shared(req.params.token)).id, true));
   api.get('/public/:token/:item', async (req, res) => openItem(req, res, (await shared(req.params.token)).id, true));
   api.use((req, res) => res.status(404).json({ error: 'Not found.' }));
   app.use('/api', api);

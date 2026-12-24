@@ -50,6 +50,17 @@ test('hiding a layer hides its cues, standbys and tagged marks', () => {
   assert.equal(v({ kind: 'text' }, 'lx'), true);
   assert.equal(L.suggestNumber([cue('m', 1, 0.1, { number: '3, 4 & 11' })], 'lx', { page: 2, y: 0 }), '');
 });
+test('page numbers follow the chosen first page', () => {
+  assert.deepEqual([L.pageRef(5, 5), L.pageRef(4, 5), L.pageName(7, 5), L.pageRange(5, 8, 5), L.pageRange(6, null, 5), L.pageRange(null, 3)], ['p. 1', 'front 4', 'Page 3', 'pp. 1–4', 'p. 2', '']);
+});
+test('part of a text box can have its own colour and size', () => {
+  let f = L.restyle(11, [], 6, 11, () => ({ color: 'red' })); assert.deepEqual(f, [{ s: 6, e: 11, color: 'red' }]);
+  f = L.restyle(11, f, 8, 11, () => ({ size: 30 })); assert.deepEqual(f, [{ s: 6, e: 8, color: 'red' }, { s: 8, e: 11, color: 'red', size: 30 }]);
+  const m = { text: 'Hello\nthere', size: 10, color: 'black', fmt: L.restyle(11, [], 6, 9, () => ({ size: 20 })) }, l = L.textLines(m);
+  assert.deepEqual(l.map((x) => [x.max, x.parts.map((p) => p.t)]), [[10, ['Hello']], [20, ['the', 're']]]); assert.equal(L.textTall(m), 37.5);
+  assert.deepEqual(L.refit('Hello there', 'Hello, there', [{ s: 6, e: 11, color: 'red' }]), [{ s: 7, e: 12, color: 'red' }]);
+  assert.deepEqual(L.refit('ab', '', [{ s: 0, e: 1, color: 'red' }]), []); assert.deepEqual(L.scaleFmt(m.fmt, 0.5), [{ s: 6, e: 9, size: 10 }]);
+});
 test('scenes step in order, and their lengths leave out breaks', () => {
   const steps = L.sceneSteps([{ id: 'b', name: '1.2', order: 2 }, { id: 'a', name: '1.1', order: 1 }, { id: 'c', name: '2.1', order: 3, page: 9 }]);
   assert.deepEqual(steps.map((s) => L.cueLabel(s.cues[0], new Map())), ['1.1', '1.2', '2.1']);

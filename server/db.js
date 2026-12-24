@@ -47,6 +47,13 @@ create index if not exists messages_channel on messages (channel, seq);
 create table if not exists chat_reads (
   user_id text not null references users(id) on delete cascade,
   channel text not null, seq integer not null, primary key (user_id, channel));
+create table if not exists locks (
+  show_id text not null references shows(id) on delete cascade,
+  item_id text not null, password text not null, primary key (show_id, item_id));
+create table if not exists unlocks (
+  key_hash text not null, show_id text not null, item_id text not null, expires_at timestamptz not null,
+  primary key (key_hash, show_id, item_id),
+  foreign key (show_id, item_id) references locks(show_id, item_id) on delete cascade);
 alter table files alter column bytes set storage external;
 `;
 

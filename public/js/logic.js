@@ -42,8 +42,6 @@ export function cueLabel(cue, depts) {
 
 export const HIGHLIGHTS = [['Yellow', '#ffe14d'], ['Green', '#8fe36b'], ['Blue', '#7fd0ff'], ['Pink', '#ff9ecb'], ['Orange', '#ffb866'], ['Purple', '#c9a6ff']];
 export const TEXT_LINE = 1.25; // line height of added text, in font sizes
-/** Added text is sized in points on a page 612 points wide, so it scales with zoom and print. */
-export const textHeight = (m, ratio) => ((m.size || 14) / 612) * TEXT_LINE * String(m.text || ' ').split('\n').length / ratio;
 
 /** Layers a person has hidden: layer ids, plus 'note' for Blocking and 'none' for old marks on no layer. Standbys, text and highlights follow their layer. */
 export function isVisible(rec, hidden) {
@@ -68,7 +66,7 @@ export function deleteCueOps(cues, id) {
 }
 
 /** Calling by scene uses the same machinery: each scene is one step, in list order. */
-export const sceneSteps = (scenes) => scenes.slice().sort(byOrder).map((s) => ({ kind: 'scene', cues: [{ id: s.id, kind: 'scene', name: s.name, page: 0, y: s.order, order: 0, goto: s.page }] }));
+export const sceneSteps = (scenes) => scenes.slice().sort(byOrder).map((s) => ({ kind: 'scene', cues: [{ id: s.id, kind: 'scene', name: s.name, page: 0, y: s.order, order: 0, goto: s.page, to: s.endPage }] }));
 /** How long each called scene ran, leaving out breaks. Entries are in time order. */
 export function sceneLengths(entries, endAt) {
   const out = new Map(); let open = null, paused = 0, since = null;
@@ -129,3 +127,51 @@ export const csv = (rows) => rows.map((r) => r.map((v) => {
   if (/^[=+@-]/.test(s)) s = "'" + s; // spreadsheets run cells that start like formulas
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }).join(',')).join('\r\n');
+
+/* ----- page numbers -----
+   Pages are stored by their place in the PDF. `first` is the PDF page people call page 1. */
+export const pageRef = (n, first = 1) => (n >= first ? `p. ${n - first + 1}` : `front ${n}`);
+export const pageName = (n, first = 1) => (n >= first ? `Page ${n - first + 1}` : `Front ${n}`);
+export function pageRange(a, b, first = 1) {
+  if (!a) return '';
+  return b && b > a ? (a >= first ? `pp. ${a - first + 1}–${b - first + 1}` : `${pageRef(a, first)} to ${pageRef(b, first)}`) : pageRef(a, first);
+}
+
+/* ----- styled text -----
+   Added text is plain, plus `fmt`: stretches [{ s, e, color?, size? }] that differ from the box's own colour and size. */
+const spread = (len, fmt) => { const a = Array.from({ length: len }, () => ({})); for (const f of fmt || []) for (let i = Math.max(0, f.s); i < Math.min(len, f.e); i++) a[i] = { color: f.color, size: f.size }; return a; };
+export function gather(styles) {
+  const out = [];
+  styles.forEach(({ color, size }, i) => {
+    if (!color && !size) return;
+    const l = out.at(-1);
+    if (l && l.e === i && l.color === color && l.size === size) l.e++;
+    else out.push({ s: i, e: i + 1, ...(color ? { color } : {}), ...(size ? { size } : {}) });
+  });
+  return out;
+}
+/** Style part of the text. `change` gets each character's own style and returns what to change. */
+export const restyle = (len, fmt, s, e, change) => gather(spread(len, fmt).map((x, i) => (i >= s && i < e ? { ...x, ...change(x) } : x)));
+export const scaleFmt = (fmt, k) => (fmt || []).map((f) => (f.size ? { ...f, size: Math.max(4, Math.round(f.size * k * 10) / 10) } : f));
+/** Keep styles on their words when the plain text is edited elsewhere. */
+export function refit(was, now, fmt) {
+  if (!fmt?.length) return [];
+  let a = 0; while (a < was.length && a < now.length && was[a] === now[a]) a++;
+  let b = 0; while (b < was.length - a && b < now.length - a && was[was.length - 1 - b] === now[now.length - 1 - b]) b++;
+  const old = spread(was.length, fmt), fill = old[a - 1] || old[a] || {};
+  return gather([...old.slice(0, a), ...Array.from({ length: now.length - a - b }, () => fill), ...old.slice(was.length - b)]);
+}
+/** Lines of { t, color, size } pieces, each line with its tallest size. */
+export function textLines(m) {
+  const text = String(m.text || ''), base = m.size || 14, st = spread(text.length, m.fmt), lines = [{ parts: [], max: 0 }];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\n') { lines.push({ parts: [], max: 0 }); continue; }
+    const l = lines.at(-1), color = st[i].color || m.color, size = st[i].size || base, p = l.parts.at(-1);
+    if (p && p.color === color && p.size === size) p.t += text[i]; else l.parts.push({ t: text[i], color, size });
+    l.max = Math.max(l.max, size);
+  }
+  for (const l of lines) l.max ||= base;
+  return lines;
+}
+/** Height of a text box in points. */
+export const textTall = (m) => textLines(m).reduce((n, l) => n + l.max * TEXT_LINE, 0);

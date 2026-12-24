@@ -28,11 +28,11 @@ export function ProfilePage({ user, onUser, signOut }) {
   const save = (e) => { e.preventDefault(); run(() => api('PUT', '/me', f), 'Profile saved.'); };
   async function picture() { const b = await pickImage(320, true); if (b) run(() => api('PUT', '/me/avatar', b, { type: 'image/jpeg' }), 'Picture updated.'); }
   async function password(e) { e.preventDefault(); if (await run(() => api('PUT', '/me/password', pw), 'Password changed. Other devices were signed out.')) setPw({ current: '', password: '' }); }
-  return html`<main class="page-body narrow"><h1>Your profile</h1>
+  return html`<main class="page-body narrow"><h1>Your profile</h1><p class="hint">People who share a show with you can see this.</p>
     <div class="card-top"><${Avatar} person=${{ ...user, profile: { ...user.profile, color: f.color } }} size=${96} /><div class="row"><button disabled=${busy} onClick=${picture}>${user.profile?.avatar ? 'Change picture' : 'Add a picture'}</button>${user.profile?.avatar && html`<button class="danger-text" disabled=${busy} onClick=${() => run(() => api('DELETE', '/me/avatar'), 'Picture removed.')}>Remove</button>`}</div></div>
     <form onSubmit=${save}>${input('name', 'Name', { required: true, maxlength: 80 })}
-      <div class="row2">${input('title', 'What you do, such as Stage Manager', { maxlength: 80 })}${input('pronouns', 'Pronouns', { maxlength: 40 })}</div>
-      ${input('phone', 'Phone (your teammates can see this)', { type: 'tel', maxlength: 40 })}
+      <div class="row2">${input('title', 'Role', { maxlength: 80 })}${input('pronouns', 'Pronouns', { maxlength: 40 })}</div>
+      ${input('phone', 'Phone Number', { type: 'tel', maxlength: 40 })}
       <label class="field"><span>About you</span><textarea rows="3" maxlength="600" value=${f.bio || ''} onInput=${(e) => setF({ ...f, bio: e.target.value })}></textarea></label>
       <div class="field"><span>Your colour, used for your picture and the app's buttons</span><div class="swatches">${COLORS.map((c) => html`<button type="button" aria-label=${'Colour ' + c} aria-pressed=${f.color === c} style=${{ background: c }} onClick=${() => setF({ ...f, color: c })}></button>`)}<button type="button" class="reset" aria-pressed=${!f.color} onClick=${() => setF({ ...f, color: null })}>Default</button></div></div>
       <button class="primary" disabled=${busy}>Save profile</button></form>

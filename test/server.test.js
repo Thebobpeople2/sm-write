@@ -13,12 +13,11 @@ before(async () => {
 after(async () => { srv.closeAllConnections(); srv.close(); await db.close(); });
 
 function client() {
-  let cookie = '';
+  const jar = new Map();
   return async (method, url, body, headers = {}) => {
     const raw = body instanceof Uint8Array;
-    const r = await fetch(base + url, { method, headers: { 'X-App': '1', cookie, ...(raw ? {} : { 'Content-Type': 'application/json' }), ...headers }, body: body && (raw ? body : JSON.stringify(body)) });
-    const set = r.headers.get('set-cookie');
-    if (set) cookie = set.split(';')[0];
+    const r = await fetch(base + url, { method, headers: { 'X-App': '1', cookie: [...jar].map((c) => c.join('=')).join('; '), ...(raw ? {} : { 'Content-Type': 'application/json' }), ...headers }, body: body && (raw ? body : JSON.stringify(body)) });
+    for (const c of r.headers.getSetCookie()) { const [k, v] = c.split(';')[0].split('='); jar.set(k, v); }
     const type = r.headers.get('content-type') || '';
     return { status: r.status, body: type.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()) };
   };
@@ -106,6 +105,37 @@ test('the share link shows only what is shared', async () => {
   assert.equal((await stranger('GET', `/public/${token}`)).status, 404); assert.equal((await stranger('GET', `/public/${next}`)).status, 200);
   await owner('POST', '/shows/s1/share', { on: false });
   assert.equal((await stranger('GET', `/public/${next}`)).status, 404); assert.equal((await stranger('GET', '/public/null')).status, 404);
+});
+
+test('locked files stay shut without the password, however they are asked for', async () => {
+  const S = '/shows/s1', rec = (seq, id, type, patch, extra) => ({ seq, id, type, patch, ...extra }), sync = (c, clientId, ops) => c('POST', S + '/sync', { clientId, since: 0, ops });
+  await editor('PUT', S + '/files/z1', new Uint8Array([7, 7]), { 'X-File-Type': 'application/pdf' }); await editor('PUT', S + '/files/z2', new Uint8Array([8]), { 'X-File-Type': 'application/pdf' });
+  await sync(editor, 'L1', [rec(1, 'vault', 'folder', { name: 'Vault' }), rec(2, 'plan', 'file', { name: 'plan.pdf', parent: 'vault', fileId: 'z1' }), rec(3, 'solo', 'file', { name: 'solo.pdf', fileId: 'z2', locked: true })]);
+  const status = async (c, m, u, b) => (await c(m, u, b)).status, { token } = (await owner('POST', S + '/share', { on: true })).body, P = '/public/' + token;
+  assert.equal(await status(stranger, 'GET', P + '/plan'), 200); assert.equal(await status(viewer, 'GET', S + '/drive/solo'), 200); // a flag sent by a client is not a lock
+  assert.equal(await status(viewer, 'PUT', S + '/drive/vault/lock', { password: 'secret' }), 403); assert.equal(await status(editor, 'PUT', S + '/drive/vault/lock', { password: 'abc' }), 400);
+  assert.equal(await status(editor, 'PUT', S + '/drive/vault/lock', { password: 'secret' }), 200);
+  for (const c of [owner, editor, viewer]) assert.equal(await status(c, 'GET', S + '/drive/plan'), 403);
+  assert.equal(await status(stranger, 'GET', P + '/plan'), 403); assert.equal(await status(viewer, 'GET', S + '/files/z1'), 404);
+  const seen = (await stranger('GET', P)).body.items; assert.ok(seen.find((i) => i.id === 'vault').locked); assert.ok(!seen.some((i) => i.id === 'plan'));
+  // An editor without the password can't move, delete, re-point or copy the way in.
+  await sync(editor, 'L2', [rec(1, 'plan', 'cue', { parent: null }), rec(2, 'vault', 'folder', { locked: false }, { deleted: true }), rec(3, 'copy', 'file', { name: 'c.pdf', fileId: 'z1' }), rec(4, 'thief', 'script', { fileId: 'z1' })]);
+  assert.equal(await status(editor, 'GET', S + '/drive/plan'), 403); assert.equal(await status(editor, 'GET', S + '/drive/copy'), 404); assert.equal(await status(editor, 'GET', S + '/files/z1'), 404); assert.equal(await status(editor, 'DELETE', S + '/drive/plan'), 403);
+  const recs = (await sync(viewer, 'L3', [])).body.records, r = (id) => recs.find((x) => x.id === id); assert.equal(r('vault').deleted, false); assert.equal(r('vault').data.locked, true); assert.equal(r('plan').data.parent, 'vault'); assert.ok(!JSON.stringify(recs).includes('password'));
+  assert.equal(await status(editor, 'PUT', S + '/drive/vault/lock', { password: null }), 403);
+  // The password opens it for that browser only, until it changes.
+  assert.equal(await status(stranger, 'POST', P + '/vault/unlock', { password: 'nope' }), 403); assert.equal(await status(stranger, 'POST', P + '/vault/unlock', { password: 'secret' }), 200);
+  assert.equal(await status(stranger, 'GET', P + '/plan'), 200); assert.ok((await stranger('GET', P)).body.items.some((i) => i.id === 'plan')); assert.equal(await status(viewer, 'GET', S + '/drive/plan'), 403);
+  assert.equal(await status(viewer, 'POST', S + '/drive/vault/unlock', { password: 'secret' }), 200); assert.deepEqual((await viewer('GET', S + '/unlocked')).body.open, ['vault']);
+  assert.equal(await status(editor, 'POST', S + '/drive/vault/unlock', { password: 'secret' }), 200); assert.equal(await status(editor, 'PUT', S + '/drive/vault/lock', { password: 'changed' }), 200);
+  assert.equal(await status(stranger, 'GET', P + '/plan'), 403); assert.equal(await status(viewer, 'GET', S + '/drive/plan'), 403);
+  // A new version replaces the old bytes. An owner can clear a forgotten password.
+  await editor('PUT', S + '/files/z3', new Uint8Array([9]), { 'X-File-Type': 'application/pdf' }); await sync(editor, 'L4', [rec(1, 'solo', 'file', { fileId: 'z3' })]);
+  assert.deepEqual([...(await viewer('GET', S + '/drive/solo')).body], [9]); assert.equal(await status(viewer, 'GET', S + '/files/z2'), 404);
+  assert.equal(await status(owner, 'PUT', S + '/drive/vault/lock', { password: null }), 200); assert.equal(await status(viewer, 'GET', S + '/drive/plan'), 200);
+  for (let i = 0; i < 12; i++) await stranger('POST', P + '/solo/unlock', { password: 'x' }); await editor('PUT', S + '/drive/solo/lock', { password: 'right' });
+  for (let i = 0; i < 10; i++) await stranger('POST', P + '/solo/unlock', { password: 'x' }); assert.equal(await status(stranger, 'POST', P + '/solo/unlock', { password: 'right' }), 429);
+  await owner('POST', S + '/share', { on: false });
 });
 
 test('chat reaches teammates only, and profiles stay inside the team', async () => {

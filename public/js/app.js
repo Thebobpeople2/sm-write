@@ -105,7 +105,7 @@ function Loaded({ store, tab, chartId, user, signIn }) {
     ${st.state === 'signedout' && html`<button onClick=${signIn}>Sign in</button>`}
     ${store.canEdit ? html`<button class="ghost" title="Undo (Ctrl+Z)" disabled=${!store.undoStack.length} onClick=${() => store.undo()}>Undo</button><button class="ghost wide-only" title="Redo (Ctrl+Shift+Z)" disabled=${!store.redoStack.length} onClick=${() => store.redo()}>Redo</button>` : html`<span class="tag">View only</span>`}
     <button class="ghost wide-only" onClick=${() => setPrinting(true)}>Print</button><${ChatLink} /><${Me} user=${user} /></header>
-    ${tab === 'charts' ? html`<${Charts} store=${store} chartId=${chart} setChartId=${setChart} />` : tab === 'call' ? html`<${Call} store=${store} user=${user} />` : tab === 'files' ? html`<${Drive} store=${store} />` : tab === 'settings' ? html`<${ShowSettings} store=${store} user=${user} leave=${() => go('/')} />` : tab === 'team' ? html`<${Team} store=${store} user=${user} leave=${() => go('/')} />`
+    ${tab === 'charts' ? html`<${Charts} store=${store} chartId=${chart} setChartId=${setChart} />` : tab === 'call' ? html`<${Call} store=${store} user=${user} />` : tab === 'files' ? html`<${Drive} store=${store} user=${user} />` : tab === 'settings' ? html`<${ShowSettings} store=${store} user=${user} leave=${() => go('/')} />` : tab === 'team' ? html`<${Team} store=${store} user=${user} leave=${() => go('/')} />`
     : html`<${Script} store=${store} onDownload=${() => setPrinting(true)} openChart=${(c) => { setChart(c); go(`/show/${store.id}/charts`); }} />`}
     ${printing && html`<${PrintDialog} store=${store} onClose=${() => setPrinting(false)} />`}</div>`;
 }

@@ -3,7 +3,7 @@
 // Sizes are in points on a page 612 points wide. Positions are shares of the page: x can go below 0
 // or above 1 into the optional margins.
 import { html } from './ui.js';
-import { cueLabel, TEXT_LINE } from './logic.js';
+import { cueLabel, textLines, TEXT_LINE } from './logic.js';
 
 export const NOTE = '#5b6770', CUE_SIZE = 11;
 const FONT = 'Arial, Helvetica, sans-serif';
@@ -72,10 +72,12 @@ export function Overlay({ placed, marks, depts, W, h, mg, activeIds, doneIds, se
           <text fill=${col} font-size=${fs * W}>${rowsOf(rows, x, y - th * h, fs * W)}</text></g></g>`;
     })}
     ${marks.filter((m) => m.kind === 'text').map((m) => {
-      const fs = ((m.size || 14) / 612) * W, rows = String(m.text || '').split('\n'), w = Math.max(fs * 0.5, ...rows.map((r) => textWidth(r) * fs)), tall = rows.length * fs * TEXT_LINE, x = X(clamp(m.x, -mg.l, 1 + mg.r - 0.02));
+      const k = W / 612, lines = textLines(m), w = Math.max(7 * k, ...lines.map((l) => l.parts.reduce((n, p) => n + textWidth(p.t) * p.size * k, 0))); let tall = 0;
+      const spans = lines.map((l) => { const fs = l.max * k, y = Y(m.y) + tall + 0.95 * TEXT_LINE * fs - 0.12 * fs; tall += fs * TEXT_LINE; return (l.parts.length ? l.parts : [{ t: '\u00a0' }]).map((p, i) => html`<tspan ...${i ? {} : { x: X(clamp(m.x, -mg.l, 1 + mg.r - 0.02)), y }} fill=${p.color} font-size=${(p.size || l.max) * k}>${p.t}</tspan>`); });
+      const x = X(clamp(m.x, -mg.l, 1 + mg.r - 0.02));
       return html`<g key=${m.id} data-mark=${m.id} class=${'txt' + (selected === m.id ? ' sel' : '')} onPointerDown=${on(m, 'move')}>
         <rect class="txt-hit" x=${x - 3} y=${Y(m.y)} width=${w + 6} height=${tall} />
-        <text font-size=${fs} fill=${m.color}>${rowsOf(rows, x, Y(m.y), fs)}</text>${sizer(m, x + w + 3, Y(m.y) + tall)}</g>`;
+        <text font-size=${(m.size || 14) * k} fill=${m.color}>${spans}</text>${sizer(m, x + w + 3, Y(m.y) + tall)}</g>`;
     })}
     ${draft && html`<rect class="draft" stroke=${draft.color} fill=${draft.color} fill-opacity=${draft.solid ? 0.4 : 0} x=${X(draft.x)} y=${Y(draft.y)} width=${draft.w * W} height=${draft.h * h} />`}
   </svg>`;

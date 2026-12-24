@@ -6,7 +6,7 @@ import { theScript, deptMap } from './script.js';
 import { downloadScript, downloadMarked } from './scriptpdf.js';
 import { Overlay, settle, margins, pageTotal } from './overlay.js';
 import { Layers, useLayers } from './layers.js';
-import { byOrder, byPlace, cueLabel, isVisible } from './logic.js';
+import { byOrder, byPlace, pageRef, cueLabel, isVisible } from './logic.js';
 
 const root = () => document.getElementById('print');
 async function run(content, landscape, urls = []) {
@@ -34,7 +34,7 @@ export function PrintDialog({ store, onClose }) {
   });
   const printCues = () => go(async () => {
     const rows = cues.filter((c) => (dept ? c.dept === dept && c.kind !== 'note' : isVisible(c, hidden)));
-    await run(html`<h1>${title}: ${dept ? depts.get(dept).name + ' cues' : 'cue sheet'}</h1><table class="cue-sheet"><thead><tr><th>Cue</th><th>Page</th><th>Description</th></tr></thead><tbody>${rows.map((c) => html`<tr class=${c.kind}><td><b>${c.joined ? '+ ' : ''}${cueLabel(c, depts)}</b></td><td>${script ? c.page : ''}</td><td>${c.text}</td></tr>`)}</tbody></table>`, false);
+    await run(html`<h1>${title}: ${dept ? depts.get(dept).name + ' cues' : 'cue sheet'}</h1><table class="cue-sheet"><thead><tr><th>Cue</th><th>Page</th><th>Description</th></tr></thead><tbody>${rows.map((c) => html`<tr class=${c.kind}><td><b>${c.joined ? '+ ' : ''}${cueLabel(c, depts)}</b></td><td>${script ? pageRef(c.page, script.firstPage) : ''}</td><td>${c.text}</td></tr>`)}</tbody></table>`, false);
   });
   const printBook = () => go(async () => {
     const doc = await loadScript(store.id, script), pages = [], urls = [];
