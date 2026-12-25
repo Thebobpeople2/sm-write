@@ -1,7 +1,7 @@
 // Shared files: folders the team fills, and a page the cast can open with a link and no account.
 import { html, useState, useEffect, useRef, useStore, Field, Modal, ask, toast, download, pickFile } from './ui.js';
 import { api, ApiError } from './store.js';
-import { LinkBox } from './team.js';
+import { ViewerLinks } from './team.js';
 import { openPdf, drawPdfPage } from './doc.js';
 import { zip } from './zip.js';
 import { uid } from './logic.js';
@@ -90,7 +90,7 @@ function Unlock({ item, unlock, forgot, onOpen, onClose }) {
 }
 function LockBox({ item, onLock }) {
   const [pw, setPw] = useState(''), [busy, setBusy] = useState(false), run = async (v) => { setBusy(true); await onLock(item, v); setPw(''); setBusy(false); };
-  return html`<form class="lockbox" onSubmit=${(e) => { e.preventDefault(); run(pw); }}><h3>Password</h3><p class="hint">${item.locked ? 'Locked. A new password locks it again for everyone who had opened it.' : `Everyone will need the password to open this ${item.type}, on the team and on the cast link. It must be typed again after 12 hours.`}</p>
+  return html`<form class="lockbox" onSubmit=${(e) => { e.preventDefault(); run(pw); }}><h3>Password</h3><p class="hint">${item.locked ? 'Locked. A new password locks it again for everyone who had opened it.' : `Everyone will need the password to open this ${item.type}, on the team and on the files link. It must be typed again after 12 hours.`}</p>
     <div class="add"><input type="password" autocomplete="new-password" minlength="4" required aria-label=${item.locked ? 'New password' : 'Set a password'} placeholder=${item.locked ? 'New password' : 'At least 4 characters'} value=${pw} onInput=${(e) => setPw(e.target.value)} /><button disabled=${busy || pw.length < 4}>${item.locked ? 'Change' : 'Lock'}</button></div>${item.locked && html`<button type="button" class="danger-text" disabled=${busy} onClick=${() => run(null)}>Remove the password</button>`}</form>`;
 }
 
@@ -135,19 +135,18 @@ export function PublicFiles({ token }) {
   useEffect(() => { load(); const f = () => document.visibilityState === 'visible' && load(); document.addEventListener('visibilitychange', f); return () => document.removeEventListener('visibilitychange', f); }, [token]);
   if (!data) return null;
   if (data.error) return html`<main class="door"><div><h1>These files didn't open</h1><p>${data.error}</p><button onClick=${load}>Try again</button></div></main>`;
-  return html`<div class="public"><header class="bar"><img src="/icon.svg" alt="" width="26" height="26" /><b class="grow">${data.title}</b><span>Cast and crew files</span></header>
+  return html`<div class="public"><header class="bar"><img src="/icon.svg" alt="" width="26" height="26" /><b class="grow">${data.title}</b><span>Files</span></header>
     <main class="drive"><${Browser} root="Files" items=${data.items} open=${new Set(data.open)} unlock=${async (f, password) => { await api('POST', `${base}/${f.id}/unlock`, { password }); await load(); }} at=${at} setAt=${setAt} href=${(f) => `/api${base}/${f.id}`} /></main></div>`;
 }
 
 export function Drive({ store, user }) {
   useStore(store);
   const edit = store.canEdit, owner = store.role === 'owner', items = [...store.list('folder').map((f) => ({ ...f, type: 'folder' })), ...store.list('file').map((f) => ({ ...f, type: 'file' }))];
-  const [atRaw, setAt] = useState(null), [busy, setBusy] = useState(''), [editing, setEditing] = useState(null), [naming, setNaming] = useState(false), [name, setName] = useState(''), [over, setOver] = useState(false), [share, setShare] = useState(undefined), [open, setOpen] = useState(new Set());
+  const [atRaw, setAt] = useState(null), [busy, setBusy] = useState(''), [editing, setEditing] = useState(null), [naming, setNaming] = useState(false), [name, setName] = useState(''), [over, setOver] = useState(false), [open, setOpen] = useState(new Set());
   const refresh = () => api('GET', `/shows/${store.id}/unlocked`).then((r) => setOpen(new Set(r.open))).catch(() => {}), ready = () => (store.status.state === 'saved' ? null : store.sync());
   // Locks change on the server, so check again whenever one does.
   const lockKey = items.filter((i) => i.locked).map((i) => i.id).sort().join(); useEffect(() => { refresh(); }, [lockKey]);
   const at = atRaw && store.get(atRaw) && !lockOn(items, open, atRaw) ? atRaw : null, total = store.list('file').reduce((n, f) => n + (f.size || 0), 0);
-  useEffect(() => { api('GET', `/shows/${store.id}/share`).then((r) => setShare(r.token)).catch(() => {}); }, []);
   const save = (id, type, patch, more) => store.mutate([{ id, type, patch, ...more }], { undo: false });
 
   async function upload(files) {
@@ -188,10 +187,6 @@ export function Drive({ store, user }) {
     try { await ready(); setBusy(`Uploading ${pick.name}`); const fileId = uid(); await api('PUT', `/shows/${store.id}/files/${fileId}`, pick, { type: pick.type || 'application/octet-stream' }); save(f.id, 'file', { fileId, size: pick.size, mime: pick.type, addedAt: Date.now(), addedBy: user.name }); toast(`${f.name} now has the new version.`); } catch (e) { toast(e.message); }
     setBusy('');
   }
-  const setLink = async (on) => {
-    if (share && !await ask(on ? { title: 'Replace the cast link?', body: 'The current link stops working for everyone who has it.', action: 'Replace link' } : { title: 'Turn off the cast link?', body: 'People without an account can no longer open these files.', action: 'Turn off' })) return;
-    try { setShare((await api('POST', `/shows/${store.id}/share`, { on })).token); } catch (e) { toast(e.message); }
-  };
   const hiddenBy = (f) => trail(items, f.id).find((x) => x.teamOnly);
   const cur = editing && items.find((x) => x.id === editing), banned = cur?.type === 'folder' ? new Set([cur.id, ...under(items, cur.id).map((x) => x.id)]) : new Set();
   return html`<div class=${'drive' + (over ? ' over' : '')} onDragOver=${(e) => { if (edit && e.dataTransfer.types.includes('Files')) { e.preventDefault(); setOver(true); } }} onDragLeave=${(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setOver(false); }} onDrop=${(e) => { e.preventDefault(); setOver(false); if (edit && e.dataTransfer.files.length) upload([...e.dataTransfer.files]); }}>
@@ -200,17 +195,14 @@ export function Drive({ store, user }) {
       can=${edit && { hiddenBy, edit: setEditing, remove, move: (list, to) => store.mutate(list.map((f) => ({ id: f.id, type: f.type, patch: { parent: to } })), { undo: false }) }}
       tools=${edit && html`<button onClick=${() => { setName(''); setNaming(true); }}>New folder</button><button class="primary" disabled=${!!busy} onClick=${choose}>Upload files</button>`} />
     ${busy ? html`<p class="hint" role="status">${busy}</p>` : edit && html`<p class="hint">Drop files here to upload them, up to 40 MB each. Drag an item onto a folder to move it. ${total ? `This show uses ${sizeText(total)}.` : ''}</p>`}
-    <section class="share"><h3>Cast and crew link</h3>
-      ${share === undefined ? html`<p class="hint">Connect to see the link.</p>` : share ? html`<${LinkBox} url=${`${location.origin}/#/files/${share}`} note="Anyone with this link can view and download these files without an account. They can't change anything, and they don't see items marked Team only." />
-        ${owner && html`<div class="row"><button onClick=${() => setLink(true)}>Replace link</button><button class="danger-text" onClick=${() => setLink(false)}>Turn off</button></div>`}`
-      : html`<p class="hint">Off. Only people with an account on this show can see these files.</p>${owner ? html`<div class="row"><button onClick=${() => setLink(true)}>Turn on the link</button></div>` : html`<p class="hint">An owner can turn it on.</p>`}`}</section>
+    <${ViewerLinks} store=${store} only="files" />
     ${naming && html`<${Modal} title="New folder" onClose=${() => setNaming(false)}><form onSubmit=${(e) => { e.preventDefault(); if (!name.trim()) return; save(uid(), 'folder', { name: name.trim(), parent: at }); setNaming(false); }}><label class="field"><span>Name</span><input autofocus required maxlength="120" value=${name} onInput=${(e) => setName(e.target.value)} /></label><footer><button class="primary">Create folder</button></footer></form><//>`}
     ${cur && html`<${Modal} title=${cur.name} onClose=${() => setEditing(null)}>
       <${Field} label="Name" maxlength="200" value=${cur.name} onSave=${(v) => v.trim() && save(cur.id, cur.type, { name: v.trim() })} />
       <${Field} area label="Description" maxlength="500" value=${cur.note} onSave=${(v) => save(cur.id, cur.type, { note: v.trim() })} />
       <label class="field"><span>In folder</span><select value=${cur.parent || ''} onChange=${(e) => save(cur.id, cur.type, { parent: e.target.value || null })}><option value="">Files (top level)</option>${items.filter((x) => x.type === 'folder' && !banned.has(x.id) && !lockOn(items, open, x.id)).sort(byName).map((x) => html`<option value=${x.id}>${trail(items, x.id).map((t) => t.name).join(' / ')}</option>`)}</select></label>
       <label class="check"><input type="checkbox" checked=${!!cur.star} onChange=${(e) => save(cur.id, cur.type, { star: e.target.checked })} />Star it, to keep it at the top</label>
-      <label class="check"><input type="checkbox" checked=${!!cur.teamOnly} onChange=${(e) => save(cur.id, cur.type, { teamOnly: e.target.checked })} />Team only: hide from the cast and crew link</label>
+      <label class="check"><input type="checkbox" checked=${!!cur.teamOnly} onChange=${(e) => save(cur.id, cur.type, { teamOnly: e.target.checked })} />Team only: hide from the files link</label>
       ${!cur.teamOnly && hiddenBy(cur) && html`<p class="hint">Already hidden, because it's inside ${hiddenBy(cur).name}.</p>`}
       <${LockBox} key=${cur.id} item=${cur} onLock=${lock} />
       <footer>${cur.type === 'file' && html`<button disabled=${!!busy} onClick=${() => newVersion(cur)}>Upload a new version</button>`}<button class="danger-text" onClick=${() => remove([cur])}>Delete</button></footer><//>`}</div>`;

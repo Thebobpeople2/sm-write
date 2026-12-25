@@ -8,7 +8,9 @@ import { Team, ROLE, restore, copyExample } from './team.js';
 import { Drive, PublicFiles } from './drive.js';
 import { ShowSettings, Poster, runDates } from './settings.js';
 import { Avatar, ProfilePage, applyColor } from './profile.js';
-import { AdminPage } from './admin.js';
+import { AdminPage, DEFAULT_HOLD } from './admin.js';
+import { PublicScript } from './readscript.js';
+import { SecondStep } from './twostep.js';
 import { ChatLink, ChatPage, resetChat } from './chat.js';
 import { PrintDialog } from './print.js';
 import { sampleOps } from './sample.js';
@@ -22,25 +24,32 @@ function useRoute() {
   return r;
 }
 
-function Account({ mode, onDone, token, invite, onSwitch }) {
-  const [f, setF] = useState({ email: '', name: '', password: '' }), [err, setErr] = useState(''), [busy, setBusy] = useState(false);
-  const make = mode === 'setup' || mode === 'join', input = (k, label, type, auto) => html`<label class="field"><span>${label}</span><input required type=${type} autocomplete=${auto} minlength=${k === 'password' && mode !== 'login' ? 8 : undefined} value=${f[k]} onInput=${(e) => setF({ ...f, [k]: e.target.value })} /></label>`;
+function Account({ mode, onDone, token, invite, onSwitch, onMode, signup }) {
+  const [f, setF] = useState({ email: '', name: '', password: '' }), [err, setErr] = useState(''), [busy, setBusy] = useState(false), [step, setStep] = useState(null);
+  const make = mode === 'setup' || mode === 'join' || mode === 'signup', input = (k, label, type, auto) => html`<label class="field"><span>${label}</span><input required type=${type} autocomplete=${auto} minlength=${k === 'password' && mode !== 'login' ? 8 : undefined} value=${f[k]} onInput=${(e) => setF({ ...f, [k]: e.target.value })} /></label>`;
   async function submit(e) {
     e.preventDefault(); setBusy(true); setErr('');
     try {
-      const url = { setup: '/setup', login: '/login', join: '/invite/' + token, reset: '/reset/' + token }[mode];
-      await onDone(await api('POST', url, f));
+      const url = { setup: '/setup', login: '/login', signup: '/signup', join: '/invite/' + token, reset: '/reset/' + token }[mode];
+      const r = await api('POST', url, f);
+      if (r.twoStep) { setStep(r.twoStep); setBusy(false); } else await onDone(r);
     } catch (x) { setErr(x.message); setBusy(false); }
   }
+  if (step) return html`<${SecondStep} step=${step} onDone=${onDone} onCancel=${() => { setStep(null); if (mode === 'reset') location.hash = '/'; }} />`;
   return html`<main class="door"><form onSubmit=${submit}><img src="/icon.svg" alt="" width="44" height="44" />
-    <h1>${{ setup: 'Set up SM Write', login: 'SM Write', join: `Join ${invite?.title}`, reset: 'Choose a new password' }[mode]}</h1>
-    <p>${{ setup: 'You are the first person here, so this account becomes the site admin. Everyone else joins by invite link.', login: 'Sign in to open your shows.', join: `You've been invited as ${invite?.role === 'editor' ? 'an editor' : 'a viewer'}. Create an account to continue.`, reset: 'You will be signed in with it straight away.' }[mode]}</p>
+    <h1>${{ setup: 'Set up SM Write', login: 'SM Write', signup: 'Create an account', join: `Join ${invite?.title}`, reset: 'Choose a new password' }[mode]}</h1>
+    <p>${{ setup: 'You are the first person here, so this account owns the site and is its admin.', login: 'Sign in to open your shows.', signup: 'Start your own shows, or join one with an invite link.', join: `You've been invited as ${invite?.role === 'editor' ? 'an editor' : 'a viewer'}. Create an account to continue.`, reset: 'You will be signed in with it straight away.' }[mode]}</p>
     ${make && input('name', 'Your name', 'text', 'name')}${mode !== 'reset' && input('email', 'Email', 'email', 'email')}${input('password', mode === 'login' ? 'Password' : 'Password (at least 8 characters)', 'password', mode === 'login' ? 'current-password' : 'new-password')}
-    ${err && html`<p class="error" role="alert">${err}</p>`}<button class="primary big" disabled=${busy}>${{ setup: 'Create admin account', login: 'Sign in', join: 'Create account and join', reset: 'Save password' }[mode]}</button>
+    ${err && html`<p class="error" role="alert">${err}</p>`}<button class="primary big" disabled=${busy}>${{ setup: 'Create admin account', login: 'Sign in', signup: 'Create account', join: 'Create account and join', reset: 'Save password' }[mode]}</button>
     ${mode === 'join' && html`<button type="button" class="ghost" onClick=${onSwitch}>I already have an account</button>`}
+    ${mode === 'login' && signup && onMode && html`<button type="button" class="big" onClick=${() => onMode('signup')}>Create an account</button>`}${mode === 'signup' && html`<button type="button" class="ghost" onClick=${() => onMode('login')}>I already have an account</button>`}
     ${mode === 'login' && html`<p class="hint">Forgot your password? Ask your site admin for a reset link.</p>`}</form></main>`;
 }
 
+/** All that someone suspended can see. */
+function Held({ held, retry, signOut }) {
+  return html`<main class="door held"><div role="alert"><h1>Your account is suspended</h1>${held.name && html`<p>Signed in as ${held.name}.</p>`}<p class="why">${held.message || DEFAULT_HOLD}</p><div class="row"><button class="primary" onClick=${retry}>Check again</button><button onClick=${signOut}>Sign out</button></div></div></main>`;
+}
 const Me = ({ user }) => html`<a class="me" href="#/me" aria-label="Your profile"><${Avatar} person=${user} size=${30} /></a>`;
 const TopBar = ({ user }) => html`<header class="bar"><a class="home-link" href="#/"><img src="/icon.svg" alt="" width="26" height="26" /><b>SM Write</b></a><span class="grow"></span>${user.isAdmin && html`<a class="chat-link" href="#/admin">Admin</a>`}<${ChatLink} /><${Me} user=${user} /></header>`;
 
@@ -128,14 +137,22 @@ function App() {
     if (showId) { await refreshShowList().catch(() => {}); go(`/show/${showId}/script`); }
     else if (/^#\/(reset|join)/.test(location.hash)) go('/');
   }
+  /** Sign-in is finished: into the app, or to the reason they can't use it. */
+  const arrive = (r, showId) => (r.held ? hold(r.held) : enter(r.user, showId));
+  const hold = (h) => { closeAll(); try { h ? localStorage.setItem('pc-held', JSON.stringify(h)) : localStorage.removeItem('pc-held'); } catch { /* the server says so again next time */ } setSt((s) => ({ ...s, phase: h ? 'held' : 'boot', held: h })); };
+  useEffect(() => { const f = (e) => hold(e.detail); addEventListener('pc-held', f); return () => removeEventListener('pc-held', f); }, []);
   async function boot() {
-    const u = saved();
+    const u = saved(); let was = null; try { was = JSON.parse(localStorage.getItem('pc-held')); } catch { /* not suspended */ }
+    if (was) {
+      try { if (u) await openLocal(u.id); const me = await api('GET', '/me'); if (me.held) return hold(me.held); hold(null); } catch { return setSt({ phase: 'held', held: was }); }
+    }
     if (u) { try { await openLocal(u.id); setSt({ phase: 'in', user: u }); } catch { setSt({ phase: 'nostorage' }); return; } }
     try {
       const me = await api('GET', '/me');
+      if (me.held) return hold(me.held);
       if (me.user) { if (!u || me.user.id !== u.id) await enter(me.user); else { localStorage.setItem('pc-user', JSON.stringify(me.user)); setSt({ phase: 'in', user: me.user }); } }
-      else if (!u) setSt({ phase: me.needsSetup ? 'setup' : 'login' });
-      else setSt({ phase: 'in', user: u, signedOut: true });
+      else if (!u) setSt({ phase: me.needsSetup ? 'setup' : 'login', signup: me.signup });
+      else setSt({ phase: 'in', user: u, signedOut: true, signup: me.signup });
     } catch (e) { if (!u) setSt({ phase: 'offline', message: e.message }); }
   }
   useEffect(() => { boot(); }, []);
@@ -145,33 +162,36 @@ function App() {
     const n = await unsyncedCount().catch(() => 0);
     if (n && !await ask({ title: "Some work hasn't synced", body: 'Signing out clears this device, and changes made offline would be lost. Reconnect and wait for “Saved” first.', action: 'Sign out and lose changes' })) return;
     try { await api('POST', '/logout'); } catch { return toast("You're offline. Sign out when you have a connection."); }
-    closeAll(); await wipeLocal(); localStorage.removeItem('pc-user'); location.hash = '/'; location.reload();
+    setSt({ phase: 'boot' }); await new Promise((ok) => setTimeout(ok, 50)); // close every page first, so nothing reads what is being cleared
+    closeAll(); await wipeLocal(); localStorage.removeItem('pc-user'); localStorage.removeItem('pc-held'); location.hash = '/'; location.reload();
   }
   const signIn = () => setSt((s) => ({ ...s, phase: 'login' }));
   useEffect(() => applyColor(st.user), [st.user?.profile?.color]);
   const onUser = (user) => { localStorage.setItem('pc-user', JSON.stringify(user)); setSt((s) => ({ ...s, user })); };
   if (st.phase === 'boot') return null;
-  if (route[0] === 'reset') return html`<${Account} mode="reset" token=${route[1]} onDone=${(r) => enter(r.user)} />`;
+  if (st.phase === 'held') return html`<${Held} held=${st.held} retry=${boot} signOut=${signOut} />`;
+  if (route[0] === 'reset') return html`<${Account} mode="reset" token=${route[1]} onDone=${(r) => arrive(r)} />`;
   if (joining && st.phase !== 'setup') {
     if (!invite) return null;
     if (invite.error) return html`<main class="door"><div><h1>This invite didn't open</h1><p>${invite.error}</p><a href="#/">Go to SM Write</a></div></main>`;
     if (st.phase === 'in' && !st.signedOut) return html`<main class="door"><div><h1>Join ${invite.title}</h1><p>You're signed in as ${st.user.name}.</p><button class="primary big" onClick=${() => api('POST', '/invite/' + joining).then((r) => enter(r.user, r.showId)).catch((e) => toast(e.message))}>Join show</button></div></main>`;
-    if (st.haveAccount || st.signedOut) return html`<${Account} key="l" mode="login" onDone=${async (r) => { const j = await api('POST', '/invite/' + joining); await enter(r.user, j.showId); }} />`;
-    return html`<${Account} key="j" mode="join" token=${joining} invite=${invite} onSwitch=${() => setSt({ ...st, haveAccount: true })} onDone=${(r) => enter(r.user, r.showId)} />`;
+    if (st.haveAccount || st.signedOut) return html`<${Account} key="l" mode="login" onDone=${async (r) => { if (r.held) return hold(r.held); const j = await api('POST', '/invite/' + joining); await enter(r.user, j.showId); }} />`;
+    return html`<${Account} key="j" mode="join" token=${joining} invite=${invite} onSwitch=${() => setSt({ ...st, haveAccount: true })} onDone=${(r) => arrive(r, r.showId)} />`;
   }
-  if (st.phase === 'setup' || st.phase === 'login') return html`<${Account} key=${st.phase} mode=${st.phase} onDone=${(r) => enter(r.user)} />`;
+  if (['setup', 'login', 'signup'].includes(st.phase)) return html`<${Account} key=${st.phase} mode=${st.phase} signup=${st.signup} onMode=${(phase) => setSt({ ...st, phase })} onDone=${(r) => arrive(r)} />`;
   if (st.phase === 'offline') return html`<main class="door"><div><h1>Can't connect</h1><p>${st.message}</p><p class="hint">Sign in once on this device while online. After that, your shows open without a connection.</p><button class="primary" onClick=${boot}>Try again</button></div></main>`;
   if (st.phase === 'nostorage') return html`<main class="door"><div><h1>This browser is blocking storage</h1><p>SM Write keeps your shows on this device so they work offline. Leave private browsing or allow site data, then reload.</p></div></main>`;
   if (route[0] === 'me') return html`<div class="home"><${TopBar} user=${st.user} /><${ProfilePage} user=${st.user} onUser=${onUser} signOut=${signOut} /></div>`;
-  if (route[0] === 'admin' && st.user.isAdmin) return html`<div class="home"><${TopBar} user=${st.user} /><${AdminPage} user=${st.user} go=${go} /></div>`;
+  if (route[0] === 'admin' && st.user.isAdmin) return html`<div class="home"><${TopBar} user=${st.user} /><${AdminPage} user=${st.user} go=${go} start=${route[1]} /></div>`;
   if (route[0] === 'chat') return html`<div class="show"><${TopBar} user=${st.user} /><${ChatPage} me=${st.user} channel=${route[1] ? decodeURIComponent(route[1]) : null} /></div>`;
   if (route[0] === 'show' && route[1]) return html`<${ShowPage} key=${route[1]} id=${route[1]} tab=${route[2] || 'script'} user=${st.user} signIn=${signIn} />`;
   return html`<${Home} user=${st.user} signedOut=${st.signedOut} signIn=${signIn} onOut=${() => setSt((s) => ({ ...s, signedOut: true }))} />`;
 }
 // The cast page needs no account, no local database and no offline copy of the app.
-const isPublic = () => location.hash.startsWith('#/files/');
+const isPublic = () => /^#\/(files|read)\//.test(location.hash);
 function Root() {
   const r = useRoute();
+  if (r[0] === 'read' && r[1]) return html`<${PublicScript} key=${r[1]} token=${r[1]} />`;
   return r[0] === 'files' && r[1] ? html`<${PublicFiles} key=${r[1]} token=${r[1]} />` : html`<${App} />`;
 }
 render(html`<${Root} />`, document.getElementById('app'));

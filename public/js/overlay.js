@@ -37,7 +37,10 @@ export function settle(cues, depts, mg, ratio) {
   const size = (c) => { const rows = cueLines(c, depts), fs = (c.size || CUE_SIZE) / 612; return { rows, fs, tw: Math.max(...rows.map(textWidth)) * fs, th: rows.length * fs * TEXT_LINE / ratio }; };
   const put = (c, lx, ly, s) => { const p = { c: marker(c), lx, ly, ...s }; taken.push(p); out.set(c.id, p); };
   const fit = (lx, s) => clamp(lx, -mg.l, 1 + mg.r - s.tw);
-  for (const c of cues) if (c.lx != null && c.ly != null) { const s = size(c); put(c, fit(c.lx, s), clamp(c.ly, s.th, 0.998), s); }
+  // A countdown is plain text, at the place someone put it.
+  const asText = (c) => c.kind === 'timer' && !c.printed;
+  for (const c of cues) if (asText(c)) { const s = size(c); out.set(c.id, { c, lx: fit(c.x ?? 0.9, s), ly: clamp(c.y, s.th, 0.998), ...s }); }
+  for (const c of cues) if (!asText(c) && c.lx != null && c.ly != null) { const s = size(c); put(c, fit(c.lx, s), clamp(c.ly, s.th, 0.998), s); }
   for (const c of cues) if (!out.has(c.id)) {
     const s = size(c), lx = fit(c.lx ?? homeX(mg), s), step = s.th * 1.25, start = clamp(marker(c).y, s.th, 0.998);
     const free = (y) => !taken.some((t) => lx < t.lx + t.tw && t.lx < lx + s.tw && y - s.th < t.ly && t.ly - t.th < y);
@@ -64,6 +67,8 @@ export function Overlay({ placed, marks, depts, W, h, mg, activeIds, doneIds, se
       const cls = `lead${selected === c.id ? ' sel' : ''}${activeIds?.has(c.id) ? ' active' : ''}${doneIds?.has(c.id) ? ' done' : ''}${picked?.has(c.id) ? ' picked' : ''}`;
       // These words are already part of the script page, so only a place to click is laid over them.
       if (c.printed) return html`<g key=${c.id} class=${cls + ' printed'} stroke=${col}><g class="label" data-cue=${c.id} onPointerDown=${on(c, 'printed')} onClick=${(e) => onPick?.(c, e)}><title>${cueLabel(c, depts)}</title><rect class="label-hit" x=${mx - 4} y=${my - mh - 2} width=${mw + 8} height=${mh + 6} /></g></g>`;
+      if (c.kind === 'timer') return html`<g key=${c.id} class=${cls.replace('lead', 'txt label countdown')} data-cue=${c.id} onPointerDown=${on(c, 'move')} onClick=${(e) => onPick?.(c, e)}>
+        <rect class="txt-hit" x=${x - 3} y=${y - th * h - 1} width=${w + 6} height=${th * h + 2} /><text fill=${c.color || col} font-size=${fs * W}>${rowsOf(rows, x, y - th * h, fs * W)}</text>${sizer(c, x + w + 3, y)}</g>`;
       return html`<g key=${c.id} class=${cls} stroke=${col}>
         <path d=${path} />
         ${box ? html`<rect data-marker=${c.id} class="grip" x=${mx} y=${my - mh} width=${mw} height=${mh} onPointerDown=${on(c, 'move')} />`

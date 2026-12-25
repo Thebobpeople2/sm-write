@@ -1,7 +1,7 @@
 import { html, useState, useEffect, useStore, Field, ask, toast } from './ui.js';
-import { api, saveFile, forgetShow } from './store.js';
+import { api, saveFile, getFile, forgetShow } from './store.js';
 import { useFileUrl } from './stage.js';
-import { pickImage } from './image.js';
+import { pickImage, cropImage } from './image.js';
 import { Backups } from './backups.js';
 import { initials } from './logic.js';
 
@@ -18,7 +18,9 @@ export function Poster({ showId, show }) {
 export function ShowSettings({ store, user, leave }) {
   useStore(store);
   const s = store.show, edit = store.canEdit, owner = store.role === 'owner', save = (patch) => store.mutate([{ id: store.id, type: 'show', patch }]);
-  async function picture() { const b = await pickImage(1200); if (b) save({ poster: await saveFile(store.id, b, 'image/jpeg') }); }
+  const POSTER = { max: 1200, ratio: 4 / 3 }, keepPicture = async (b) => { if (b) save({ poster: await saveFile(store.id, b, 'image/jpeg') }); };
+  const picture = async () => keepPicture(await pickImage(POSTER.max, POSTER.ratio));
+  async function crop() { try { await keepPicture(await cropImage(await getFile(store.id, s.poster), POSTER)); } catch (e) { toast(e.message); } }
   async function destroy() {
     if (!await ask({ title: `Delete ${s.title}?`, body: 'This deletes the script, cues, charts, files, chat and runs for everyone. It cannot be undone. Download a backup first if you might want it.', action: 'Delete show' })) return;
     try { await store.sync(); await api('DELETE', `/shows/${store.id}`); await forgetShow(store.id); leave(); } catch (e) { toast(e.message); }
@@ -28,7 +30,7 @@ export function ShowSettings({ store, user, leave }) {
     try { await api('DELETE', `/shows/${store.id}/members/${user.id}`); await forgetShow(store.id); leave(); } catch (e) { toast(e.message); }
   }
   const f = (k, label, props = {}) => html`<${Field} label=${label} maxlength="120" disabled=${!edit} value=${s[k]} onSave=${(v) => save({ [k]: v.trim() })} ...${props} />`;
-  return html`<div class="settings"><section class="about"><div><${Poster} showId=${store.id} show=${s} />${edit && html`<div class="row"><button onClick=${picture}>${s.poster ? 'Change image' : 'Add an image'}</button>${s.poster && html`<button class="danger-text" onClick=${() => save({ poster: null })}>Remove</button>`}</div>`}</div>
+  return html`<div class="settings"><section class="about"><div><${Poster} showId=${store.id} show=${s} />${edit && html`<div class="row"><button onClick=${picture}>${s.poster ? 'Change image' : 'Add an image'}</button>${s.poster && html`<button onClick=${crop}>Crop</button><button class="danger-text" onClick=${() => save({ poster: null })}>Remove</button>`}</div>`}</div>
       <div><h2>About the show</h2>${f('title', 'Title', { onSave: (v) => v.trim() && save({ title: v.trim() }) })}${f('theatre', 'Theatre')}${f('director', 'Director')}
         <div class="row2">${f('opens', 'First performance', { type: 'date' })}${f('closes', 'Last performance', { type: 'date' })}</div></div></section>
     <${Backups} store=${store} go=${(id) => { location.hash = `/show/${id}/script`; }} />

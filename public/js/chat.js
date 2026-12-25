@@ -38,7 +38,7 @@ export function ChatPage({ me, channel }) {
   return html`<div class=${'chat' + (channel ? ' open' : '')}><aside class="side chat-list"><h2>Shows</h2>${shows.length ? html`<ul>${shows.map(row)}</ul>` : html`<p class="hint">Your shows' chats appear here.</p>`}
       ${dms.length > 0 && html`<h2>Direct messages</h2><ul>${dms.map(row)}</ul>`}
       ${(!d.people.length || fresh.length > 0 || q) && html`<h2>Start a chat</h2>`}${d.people.length > 6 && html`<input type="search" aria-label="Find someone" placeholder="Find someone" value=${q} onInput=${(e) => setQ(e.target.value)} />`}
-      ${d.people.length ? html`<ul>${fresh.map((p) => html`<li key=${p.id}><a href=${dmWith(me.id, p.id)}><${Avatar} person=${p} /><span><b>${p.name}</b><small>${p.role}</small></span></a></li>`)}</ul>` : html`<p class="hint">Invite people to a show, and you can message them here.</p>`}</aside>
+      ${d.people.length ? html`<ul>${fresh.map((p) => html`<li key=${p.id}><a href=${dmWith(me.id, p.id)}><${Avatar} person=${p} /><span><b>${p.name}</b>${p.role && html`<small class="role">${p.role}</small>`}</span></a></li>`)}</ul>` : html`<p class="hint">Invite people to a show, and you can message them here.</p>`}</aside>
     ${open ? html`<${Thread} key=${open.id} me=${me} channel=${open} />` : html`<div class="empty thread-empty"><p>${channel ? 'This chat is no longer available.' : 'Pick a chat to read it.'}</p></div>`}</div>`;
 }
 
@@ -67,7 +67,7 @@ function Thread({ me, channel }) {
   }
   async function remove(m) { if (await ask({ title: 'Delete this message?', body: 'It disappears for everyone in this chat.', action: 'Delete' })) { try { await api('DELETE', '/chat/messages/' + m.id); await load(); } catch (e) { toast(e.message); } } }
   let lastDay = '', lastWho = null;
-  return html`<section class="thread"><header><a class="back-link" href="#/chat">←<span> Chats</span></a>${channel.person ? html`<button class="ghost who" onClick=${() => setWho(channel.person.id)}><${Avatar} person=${channel.person} size=${34} /><span><b>${channel.title}</b><small>${channel.person.role}</small></span></button>` : html`<b>${channel.title}</b><small>Everyone on this show</small>`}</header>
+  return html`<section class="thread"><header><a class="back-link" href="#/chat">←<span> Chats</span></a>${channel.person ? html`<button class="ghost who" onClick=${() => setWho(channel.person.id)}><${Avatar} person=${channel.person} size=${34} /><span><b>${channel.title}</b>${channel.person.role && html`<small>${channel.person.role}</small>`}</span></button>` : html`<b>${channel.title}</b><small>Everyone on this show</small>`}</header>
     <div class="msgs" ref=${box} role="log" aria-label="Messages" onScroll=${(e) => { const b = e.target; stick.current = b.scrollHeight - b.scrollTop - b.clientHeight < 60; }}>
       ${more && html`<button class="ghost" onClick=${older}>Show earlier messages</button>`}
       ${msgs?.length === 0 && html`<p class="hint">No messages yet. Say hello.</p>`}

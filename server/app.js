@@ -4,6 +4,9 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hashPassword, checkPassword, newToken, hashToken, newId } from './auth.js';
+import { twoStep } from './twostep.js';
+import { codeSenders } from './codes.js';
+import { byOrder } from '../public/js/logic.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -16,8 +19,8 @@ const SAFE = new Set(['application/pdf', 'text/plain', 'image/png', 'image/jpeg'
 const CHUNK = 1024 * 1024;
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 
-class Fail extends Error { constructor(status, msg) { super(msg); this.status = status; } }
-const need = (ok, status, msg) => { if (!ok) throw new Fail(status, msg); };
+class Fail extends Error { constructor(status, msg, more) { super(msg); this.status = status; this.more = more; } }
+const need = (ok, status, msg, more) => { if (!ok) throw new Fail(status, msg, more); };
 
 /* ---------- static files, including everything the offline app needs ---------- */
 const VENDOR = {
@@ -47,16 +50,16 @@ function buildServiceWorker() {
 
 /* ---------- login throttling (per process) ---------- */
 const attempts = new Map();
-function throttle(key) {
+function throttle(key, max = 10) {
   const now = Date.now();
   if (attempts.size > 5000) for (const [k, a] of attempts) if (a.until < now) attempts.delete(k);
   let a = attempts.get(key);
   if (!a || a.until < now) attempts.set(key, a = { n: 0, until: now + 15 * 60e3 });
-  need(a.n < 10, 429, 'Too many attempts. Wait 15 minutes, then try again.');
+  need(a.n < max, 429, 'Too many attempts. Wait 15 minutes, then try again.');
   a.n++;
 }
 
-export function createApp(db) {
+export function createApp(db, { senders = codeSenders() } = {}) {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -77,13 +80,19 @@ export function createApp(db) {
     next();
   });
   api.use(express.json({ limit: '10mb' }));
+  const held = (u) => ({ name: u.name, message: u.suspend_note || '' });
   api.use(async (req, res, next) => {
     const m = /(?:^|;\s*)pc_session=([^;]+)/.exec(req.headers.cookie || '');
     if (m) {
       req.tokenHash = hashToken(m[1]);
-      [req.user] = await db.q(`select u.id, u.email, u.name, u.is_admin, u.profile, (u.last_seen is null or u.last_seen < now() - interval '5 minutes') stale from sessions s join users u on u.id=s.user_id
-        where s.token_hash=$1 and s.expires_at > now() and not u.suspended`, [req.tokenHash]);
+      [req.user] = await db.q(`select u.id, u.email, u.name, u.is_admin, u.profile, u.suspended, u.suspend_note, (u.last_seen is null or u.last_seen < now() - interval '5 minutes') stale from sessions s join users u on u.id=s.user_id
+        where s.token_hash=$1 and s.expires_at > now()`, [req.tokenHash]);
       if (req.user?.stale) await db.q('update users set last_seen=now() where id=$1', [req.user.id]);
+      // Someone suspended stays signed in, but all they get is the reason.
+      if (req.user?.suspended) {
+        req.held = held(req.user); req.user = undefined;
+        need((req.method === 'GET' && req.path === '/me') || /^\/(logout|login|login\/.*|public\/.*|public-script\/.*)$/.test(req.path), 403, 'This account is suspended.', { held: req.held });
+      }
     }
     next();
   });
@@ -124,20 +133,36 @@ export function createApp(db) {
   };
 
   /* ----- accounts ----- */
+  const setting = async (k) => (await db.q('select value from site_settings where key=$1', [k]))[0]?.value;
+  const setSetting = (k, v) => db.q('insert into site_settings values ($1,$2) on conflict (key) do update set value=excluded.value', [k, v]);
+  const signupOpen = async () => (await setting('signup')) !== 'off';
+  // The first account on the site owns it. Other admins can't suspend, delete or take it over.
+  const siteOwner = () => setting('owner'), SITE_ROLES = ['Owner', 'Developer'];
+  const welcome = (u) => (u.suspended ? { held: held(u) } : { user: pub(u) });
   api.get('/me', async (req, res) => {
     const [{ n }] = await db.q('select count(*)::int n from users');
-    res.json({ user: req.user ? pub(req.user) : null, needsSetup: n === 0 });
+    res.json({ user: req.user ? pub(req.user) : null, held: req.held, needsSetup: n === 0, signup: await signupOpen() });
   });
   api.post('/setup', async (req, res) => {
     const a = readAccount(req.body), id = newId(), hash = await hashPassword(a.password);
     const u = await db.tx(async (q) => {
       await q('lock table users in exclusive mode');
       need((await q('select count(*)::int n from users'))[0].n === 0, 403, 'This site is already set up. Ask a teammate for an invite link.');
-      return (await q('insert into users (id,email,name,password,is_admin) values ($1,$2,$3,$4,true) returning *', [id, a.email, a.name, hash]))[0];
+      const [made] = await q('insert into users (id,email,name,password,is_admin) values ($1,$2,$3,$4,true) returning *', [id, a.email, a.name, hash]);
+      await q("insert into site_settings values ('owner',$1) on conflict (key) do update set value=excluded.value", [id]); return made;
     });
     await startSession(req, res, id);
     res.json({ user: pub(u) });
   });
+  api.post('/signup', async (req, res) => {
+    need(await signupOpen(), 403, 'New accounts need an invite link here. Ask your stage manager for one.');
+    const a = readAccount(req.body); throttle('signup|' + req.ip, 30); // a whole cast may share one connection
+    need((await db.q('select 1 from users limit 1')).length, 400, 'Set up the site first.');
+    const [u] = await db.q('insert into users (id,email,name,password) values ($1,$2,$3,$4) on conflict (email) do nothing returning *', [newId(), a.email, a.name, await hashPassword(a.password)]);
+    need(u, 409, 'That email already has an account. Sign in instead.');
+    await startSession(req, res, u.id); res.json(welcome(u));
+  });
+  const { finishLogin, clear: clearTwoStep } = twoStep({ db, api, auth, need, throttle, forget: (k) => attempts.delete(k), startSession, welcome, senders });
   const DUMMY = hashPassword('not a real password');
   api.post('/login', async (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase(), key = `${req.ip}|${email}`;
@@ -146,9 +171,7 @@ export function createApp(db) {
     const ok = await checkPassword(String(req.body?.password || '').slice(0, 200), u ? u.password : await DUMMY);
     need(u && ok, 401, "That email and password don't match.");
     attempts.delete(key);
-    need(!u.suspended, 403, 'This account is suspended. Ask your site admin about it.');
-    await startSession(req, res, u.id);
-    res.json({ user: pub(u) });
+    await finishLogin(req, res, u);
   });
   api.post('/logout', async (req, res) => {
     if (req.tokenHash) await db.q('delete from sessions where token_hash=$1', [req.tokenHash]);
@@ -195,12 +218,11 @@ export function createApp(db) {
       await q("delete from tokens where user_id=$1 and kind='reset'", [t.user_id]);
       return t.user_id;
     });
-    await startSession(req, res, uid);
-    res.json({ user: pub((await db.q('select * from users where id=$1', [uid]))[0]) });
+    await finishLogin(req, res, (await db.q('select * from users where id=$1', [uid]))[0]);
   });
   api.post('/users/:uid/reset-link', auth, async (req, res) => {
     need(req.user.is_admin, 403, 'Only the site admin can reset passwords.');
-    const [u] = await db.q('select name from users where id=$1', [req.params.uid]); need(u, 404, 'No such person.');
+    const [u] = await db.q('select name from users where id=$1', [req.params.uid]); need(u, 404, 'No such person.'); await notOwner(req, req.params.uid);
     await note(req, `Made a password reset link for ${u.name}`);
     const t = newToken();
     await db.q("insert into tokens (token_hash,kind,user_id,expires_at) values ($1,'reset',$2, now() + interval '2 days')", [hashToken(t), req.params.uid]);
@@ -218,7 +240,8 @@ export function createApp(db) {
   const labelFor = (all, uid) => { const mine = all.filter((r) => r.userId === uid), given = mine.filter((r) => r.given); return [...new Set((given.length ? given : mine).map((r) => r.role))].join(', '); };
   const note = (req, what) => db.q('insert into admin_log (who, what) values ($1,$2)', [req.user.name, what]);
   api.get('/me/roles', auth, async (req, res) => {
-    res.json({ roles: (await rolesOn(await showsOf(req.user.id))).filter((r) => r.userId === req.user.id).map(({ show, role }) => ({ show, role })) });
+    res.json({ roles: (await rolesOn(await showsOf(req.user.id))).filter((r) => r.userId === req.user.id)
+      .map(({ show, role }) => ({ show, role })), site: req.user.id === await siteOwner() ? SITE_ROLES : [] });
   });
   const text = (v, max) => String(v ?? '').trim().slice(0, max);
   api.put('/me', auth, async (req, res) => {
@@ -256,7 +279,7 @@ export function createApp(db) {
     need(known || req.user.is_admin, 404, 'No such person.');
     const [row] = await db.q('select * from users where id=$1', [uid]); need(row, 404, 'No such person.');
     const { isAdmin, ...u } = pub(row), roles = (await rolesOn(await showsOf(req.user.id))).filter((r) => r.userId === uid);
-    res.json({ user: { ...u, roles: roles.map(({ show, role }) => ({ show, role })), canMessage: known } });
+    res.json({ user: { ...u, roles: roles.map(({ show, role }) => ({ show, role })), site: uid === await siteOwner() ? SITE_ROLES : [], canMessage: known } });
   });
   api.get('/users/:uid/avatar', auth, async (req, res) => {
     need(req.user.is_admin || await knows(req.user.id, req.params.uid), 404, 'No such person.');
@@ -286,7 +309,7 @@ export function createApp(db) {
     const lasts = stats.length ? await db.q('select m.seq, m.body, m.deleted, m.user_id, m.created_at, u.name from messages m left join users u on u.id=m.user_id where m.seq = any($1::int[])', [stats.map((s) => s.last)]) : [];
     const others = stats.filter((s) => s.channel.startsWith('dm:')).map((s) => s.channel.split(':').slice(1).find((x) => x !== me));
     const known = new Map([...people, ...(others.length ? await db.q('select id, name, profile from users where id = any($1::text[])', [others]) : [])].map((p) => [p.id, p]));
-    const roles = await rolesOn(shows.map((s) => s.id)), withRole = (p) => ({ ...p, role: labelFor(roles, p.id) });
+    const top = await siteOwner(), withRole = (p) => ({ ...p, role: p.id === top ? 'Owner' : '' }); // show roles appear in show chats only
     const info = (channel) => { const s = stats.find((x) => x.channel === channel), m = s && lasts.find((x) => x.seq === s.last); return { unread: s?.unread || 0, last: m ? { seq: m.seq, body: m.deleted ? '' : m.body.slice(0, 120), name: m.name, mine: m.user_id === me, at: m.created_at } : null }; };
     res.json({
       channels: [...shows.map((s) => ({ id: 'show:' + s.id, title: s.title, ...info('show:' + s.id) })),
@@ -299,8 +322,9 @@ export function createApp(db) {
     await openChannel(req.user.id, channel, false);
     const rows = await db.q(`select m.seq, m.id, m.user_id, m.deleted, case when m.deleted then '' else m.body end body, m.created_at, u.name, u.profile
       from messages m left join users u on u.id=m.user_id where m.channel=$1 and m.seq<$2 order by m.seq desc limit 60`, [channel, before]);
-    const roles = await rolesOn(channel.startsWith('show:') ? [channel.slice(5)] : await showsOf(req.user.id));
-    res.json({ messages: rows.reverse().map((m) => ({ ...m, role: labelFor(roles, m.user_id) })), more: rows.length === 60 });
+    const top = await siteOwner(), roles = channel.startsWith('show:') && await rolesOn([channel.slice(5)]);
+    const roleOn = (uid) => { if (!roles) return uid === top ? 'Owner' : ''; const l = labelFor(roles, uid); return uid === top ? [...new Set([...SITE_ROLES, ...(l ? l.split(', ') : [])])].join(', ') : l; };
+    res.json({ messages: rows.reverse().map((m) => ({ ...m, role: roleOn(m.user_id) })), more: rows.length === 60 });
   });
   api.post('/chat/messages', auth, async (req, res) => {
     const { id, channel } = req.body || {}, body = text(req.body?.body, 4000);
@@ -370,6 +394,7 @@ export function createApp(db) {
   /* ----- site admin ----- */
   const admin = (req, res, next) => { need(req.user, 401, 'Please sign in.'); need(req.user.is_admin, 403, 'Only a site admin can do that.'); next(); };
   const person = async (q, uid) => { const [u] = await q('select * from users where id=$1', [uid]); need(u, 404, 'That account no longer exists.'); return u; };
+  const notOwner = async (req, uid) => need(uid === req.user.id || uid !== await siteOwner(), 403, "Only the site's owner can change that account.");
   const keepAnAdmin = async (q, uid) => { // locked, so two admins can't remove each other at once
     const all = await q('select id from users where is_admin and not suspended order by id for update');
     need(all.some((a) => a.id !== uid), 400, 'The site needs at least one admin.');
@@ -379,39 +404,54 @@ export function createApp(db) {
     const v = text(req.body?.text, 400); await db.q("insert into site_settings values ('notice',$1) on conflict (key) do update set value=excluded.value", [v]);
     await note(req, v ? `Set the notice: ${v}` : 'Took down the notice'); res.json({ ok: true });
   });
+  api.put('/admin/signup', admin, async (req, res) => { const on = req.body?.on === true; await setSetting('signup', on ? 'on' : 'off'); await note(req, on ? 'Let anyone create an account' : 'Made new accounts invite only'); res.json({ ok: true }); });
+  /* Role templates: roles any show can bring in instead of typing them again. */
+  api.get('/role-templates', auth, async (req, res) => { res.json({ roles: await db.q('select id, name, access from role_templates order by name') }); });
+  api.post('/admin/role-templates', admin, async (req, res) => {
+    const names = String(req.body?.name || '').split(',').map((n) => n.trim()).filter(Boolean).slice(0, 40), roles = (names.length ? names : ['']).map((name) => readRole({ name, access: req.body?.access }));
+    const have = new Set((await db.q('select lower(name) n from role_templates')).map((r) => r.n));
+    for (const [name, access] of roles) if (!have.has(name.toLowerCase())) { have.add(name.toLowerCase()); await db.q('insert into role_templates values ($1,$2,$3)', [newId(), name, access]); }
+    res.json({ ok: true });
+  });
+  api.put('/admin/role-templates/:rid', admin, async (req, res) => { need((await db.q('update role_templates set name=$2, access=$3 where id=$1 returning id', [req.params.rid, ...readRole(req.body)])).length, 404, 'That role was deleted.'); res.json({ ok: true }); });
+  api.delete('/admin/role-templates/:rid', admin, async (req, res) => { await db.q('delete from role_templates where id=$1', [req.params.rid]); res.json({ ok: true }); });
   api.get('/admin', admin, async (req, res) => {
     const [users, shows, members, log, [{ size }], [{ value: notice } = {}]] = [
-      await db.q('select id, name, email, profile, is_admin "isAdmin", suspended, created_at "joined", last_seen "seen" from users order by created_at'),
+      await db.q('select id, name, email, profile, is_admin "isAdmin", suspended, suspend_note "suspendNote", exists (select 1 from factors f where f.user_id=users.id) "twoStep", created_at "joined", last_seen "seen" from users order by created_at'),
       await db.q(`select s.id, s.title, s.created_at "made", (select count(*)::int from records r where r.show_id=s.id and r.type='cue' and not r.deleted) cues,
         (select coalesce(sum(octet_length(f.bytes)),0)::float8 from files f where f.show_id=s.id) bytes from shows s order by s.created_at desc`),
       await db.q('select show_id "showId", user_id "userId", role from members'),
       await db.q('select seq, at, who, what from admin_log order by seq desc limit 100'),
       await db.q('select pg_database_size(current_database())::float8 size'),
       await db.q("select value from site_settings where key='notice'")];
-    res.json({ users, shows, members, log, size, notice: notice || '' });
+    const top = await siteOwner();
+    res.json({ users: users.map((u) => ({ ...u, site: u.id === top ? SITE_ROLES : [] })), shows, members, log, size, notice: notice || '', signup: await signupOpen(), codes: { email: !!senders.email, sms: !!senders.sms } });
   });
   api.put('/admin/users/:uid', admin, async (req, res) => {
-    const uid = req.params.uid, b = req.body || {};
+    const uid = req.params.uid, b = req.body || {}; await notOwner(req, uid);
     await db.tx(async (q) => {
       const u = await person(q, uid), name = 'name' in b ? text(b.name, 80) : u.name, email = 'email' in b ? text(b.email, 200).toLowerCase() : u.email;
-      const isAdmin = typeof b.isAdmin === 'boolean' ? b.isAdmin : u.is_admin, suspended = typeof b.suspended === 'boolean' ? b.suspended : u.suspended;
+      const isAdmin = typeof b.isAdmin === 'boolean' ? b.isAdmin : u.is_admin, suspended = typeof b.suspended === 'boolean' ? b.suspended : u.suspended, why = 'suspendNote' in b ? text(b.suspendNote, 1000) : u.suspend_note;
       need(name, 400, 'Enter a name.'); need(/^\S+@\S+\.\S+$/.test(email), 400, 'Enter a valid email address.');
       need(!(suspended && uid === req.user.id), 400, "You can't suspend yourself.");
       need(!(await q('select 1 from users where email=$1 and id<>$2', [email, uid])).length, 409, 'Another account already uses that email.');
       if (u.is_admin && (!isAdmin || suspended)) await keepAnAdmin(q, uid);
-      await q('update users set name=$2, email=$3, is_admin=$4, suspended=$5 where id=$1', [uid, name, email, isAdmin, suspended]);
-      if (suspended) await q('delete from sessions where user_id=$1', [uid]);
+      await q('update users set name=$2, email=$3, is_admin=$4, suspended=$5, suspend_note=$6 where id=$1', [uid, name, email, isAdmin, suspended, why]);
       const did = [name !== u.name && `renamed to ${name}`, email !== u.email && 'changed the email', isAdmin !== u.is_admin && (isAdmin ? 'made a site admin' : 'no longer a site admin'), suspended !== u.suspended && (suspended ? 'suspended' : 'let back in')].filter(Boolean);
       if (did.length) await q('insert into admin_log (who, what) values ($1,$2)', [req.user.name, `${u.name}: ${did.join(', ')}`]);
     });
     res.json({ ok: true });
   });
   api.post('/admin/users/:uid/sign-out', admin, async (req, res) => {
-    const u = await person(db.q, req.params.uid); await db.q('delete from sessions where user_id=$1 and token_hash<>$2', [u.id, req.tokenHash]);
+    const u = await person(db.q, req.params.uid); await notOwner(req, u.id); await db.q('delete from sessions where user_id=$1 and token_hash<>$2', [u.id, req.tokenHash]);
     await note(req, `Signed ${u.name} out everywhere`); res.json({ ok: true });
   });
+  api.post('/admin/users/:uid/two-step-off', admin, async (req, res) => {
+    const u = await person(db.q, req.params.uid); await notOwner(req, u.id); await clearTwoStep(u.id);
+    await note(req, `Turned off two-step sign-in for ${u.name}`); res.json({ ok: true });
+  });
   api.delete('/admin/users/:uid', admin, async (req, res) => {
-    const uid = req.params.uid; need(uid !== req.user.id, 400, "You can't delete your own account here.");
+    const uid = req.params.uid; need(uid !== req.user.id, 400, "You can't delete your own account here."); await notOwner(req, uid);
     const kept = await db.tx(async (q) => {
       const u = await person(q, uid); if (u.is_admin) await keepAnAdmin(q, uid);
       // A show they alone owned passes to the admin, so the rest of its team keeps it.
@@ -434,7 +474,8 @@ export function createApp(db) {
   api.get('/shows/:id/members', member('viewer'), async (req, res) => {
     const id = req.params.id, held = await db.q('select user_id, role_id from member_roles where show_id=$1', [id]);
     const members = await db.q(`select u.id, u.name, u.email, u.profile, m.role, ${ACCESS} access from members m join users u on u.id=m.user_id where m.show_id=$1 order by u.name`, [id]);
-    res.json({ members: members.map((m) => ({ ...m, roles: held.filter((h) => h.user_id === m.id).map((h) => h.role_id) })), roles: await db.q('select id, name, access from show_roles where show_id=$1 order by name', [id]) });
+    const top = await siteOwner();
+    res.json({ members: members.map((m) => ({ ...m, site: m.id === top ? SITE_ROLES : [], roles: held.filter((h) => h.user_id === m.id).map((h) => h.role_id) })), roles: await db.q('select id, name, access from show_roles where show_id=$1 order by name', [id]) });
   });
   const readRole = (b = {}) => {
     const name = String(b.name || '').trim().slice(0, 60);
@@ -444,6 +485,12 @@ export function createApp(db) {
   api.post('/shows/:id/roles', member('owner'), async (req, res) => {
     const id = newId(); await db.q('insert into show_roles (id,show_id,name,access) values ($1,$2,$3,$4)', [id, req.params.id, ...readRole(req.body)]);
     res.json({ id });
+  });
+  api.post('/shows/:id/roles/import', member('owner'), async (req, res) => {
+    const ids = req.body?.ids; need(Array.isArray(ids) && ids.every((x) => typeof x === 'string') && ids.length <= 200, 400, 'Bad request.');
+    const have = new Set((await db.q('select lower(name) n from show_roles where show_id=$1', [req.params.id])).map((r) => r.n)); let added = 0;
+    for (const r of await db.q('select * from role_templates where id = any($1::text[]) order by name', [ids])) if (!have.has(r.name.toLowerCase())) { added++; await db.q('insert into show_roles (id,show_id,name,access) values ($1,$2,$3,$4)', [newId(), req.params.id, r.name, r.access]); }
+    res.json({ added });
   });
   api.put('/shows/:id/roles/:rid', member('owner'), async (req, res) => {
     need((await db.q('update show_roles set name=$3, access=$4 where show_id=$1 and id=$2 returning id', [req.params.id, req.params.rid, ...readRole(req.body)])).length, 404, 'That role was deleted.');
@@ -686,13 +733,28 @@ export function createApp(db) {
     res.json({ ok: true });
   });
   api.get('/shows/:id/share', member('viewer'), async (req, res) => {
-    res.json({ token: (await db.q('select share_token from shows where id=$1', [req.params.id]))[0].share_token });
+    const [s] = await db.q('select share_token, script_token, script_cues from shows where id=$1', [req.params.id]);
+    res.json({ token: s.share_token, script: s.script_token, scriptCues: s.script_cues });
   });
   api.post('/shows/:id/share', member('owner'), async (req, res) => {
     const token = req.body?.on ? newToken() : null;
-    await db.q('update shows set share_token=$2 where id=$1', [req.params.id, token]);
+    await db.q(`update shows set ${req.body?.kind === 'script' ? 'script_token' : 'share_token'}=$2 where id=$1`, [req.params.id, token]);
     res.json({ token });
   });
+  api.put('/shows/:id/share', member('owner'), async (req, res) => { await db.q('update shows set script_cues=$2 where id=$1', [req.params.id, req.body?.cues === true]); res.json({ ok: true }); });
+  /* The script link shows the script's pages and what is drawn on them. Nothing else about the show is sent. */
+  const DRAWN = { cue: ['kind', 'page', 'x', 'y', 'w', 'h', 'shape', 'lx', 'ly', 'number', 'dept', 'plain', 'size', 'secs', 'color', 'printed', 'showText', 'order'], mark: ['kind', 'page', 'x', 'y', 'w', 'h', 'text', 'fmt', 'size', 'color', 'dept', 'order'], scene: ['name', 'page', 'endPage', 'y', 'endY', 'order'], dept: ['code', 'name', 'color', 'order'] };
+  const scriptLink = async (token) => {
+    const [s] = await db.q('select id, title, script_cues from shows where script_token=$1', [token]); need(s, 404, 'This link was turned off or replaced. Ask your stage manager for the new one.');
+    const rows = (await db.q("select id, type, data from records where show_id=$1 and not deleted and type in ('script','cue','mark','scene','dept','show')", [s.id])).map((r) => ({ ...r.data, id: r.id, type: r.type }));
+    return { s, rows, script: rows.filter((r) => r.type === 'script').sort(byOrder).at(-1) };
+  };
+  api.get('/public-script/:token', async (req, res) => {
+    const { s, rows, script } = await scriptLink(req.params.token), show = rows.find((r) => r.type === 'show') || {};
+    const pick = (type) => (s.script_cues ? rows.filter((r) => r.type === type).map((r) => ({ id: r.id, ...Object.fromEntries(DRAWN[type].filter((k) => r[k] != null).map((k) => [k, r[k]])), ...(type === 'cue' && (r.kind === 'note' || r.showText) ? { text: r.text } : {}) })) : []);
+    res.json({ title: s.title, script: script ? { fileId: script.fileId, format: script.format, firstPage: script.firstPage } : null, margins: s.script_cues ? { l: show.marginL || 0, r: show.marginR || 0 } : { l: 0, r: 0 }, cues: pick('cue'), marks: pick('mark'), scenes: pick('scene'), depts: pick('dept') });
+  });
+  api.get('/public-script/:token/file', async (req, res) => { const { s, script } = await scriptLink(req.params.token); need(script, 404, 'There is no script yet.'); await sendFile(req, res, s.id, String(script.fileId), 'script', true); });
   const shared = async (token) => {
     const [s] = await db.q('select id, title from shows where share_token=$1', [token]);
     need(s, 404, 'This link was turned off or replaced. Ask your stage manager for the new one.');
@@ -724,7 +786,7 @@ export function createApp(db) {
     const status = err.status || err.statusCode || 500;
     if (status >= 500) console.error(err);
     const msg = err instanceof Fail ? err.message : err.code === '53100' || /size limit/i.test(err.message) ? 'The database is out of space. Delete some files or upgrade its plan.' : status === 413 ? 'That file is too large (40 MB maximum).' : status >= 500 ? 'Something went wrong on the server.' : 'Bad request.';
-    res.status(status).json({ error: msg });
+    res.status(status).json({ error: msg, ...(err instanceof Fail ? err.more : {}) });
   });
   return app;
 }

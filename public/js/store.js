@@ -4,7 +4,7 @@ import { uid } from './logic.js';
 
 const wrap = (r) => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
 const done = (t) => new Promise((ok, no) => { t.oncomplete = ok; t.onerror = t.onabort = () => no(t.error); });
-export class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+export class ApiError extends Error { constructor(status, msg, more) { super(msg); this.status = status; this.more = more; } }
 
 export async function api(method, url, body, { type, raw } = {}) {
   let r;
@@ -17,14 +17,17 @@ export async function api(method, url, body, { type, raw } = {}) {
   if (raw && r.ok) return r.blob();
   const isJson = (r.headers.get('content-type') || '').includes('json');
   const data = isJson ? await r.json().catch(() => ({})) : {};
-  if (!r.ok || !isJson) throw new ApiError(r.ok ? 0 : r.status, data.error || 'The server is not responding properly. Try again shortly.');
+  if (data.held && !r.ok) dispatchEvent(new CustomEvent('pc-held', { detail: data.held }));
+  if (!r.ok || !isJson) throw new ApiError(r.ok ? 0 : r.status, data.error || 'The server is not responding properly. Try again shortly.', data);
   return data;
 }
 
 let db, clientId, dbName;
 export const getClientId = () => clientId;
 export async function openLocal(userId) {
-  dbName = 'prompt-corner-' + userId;
+  const name = 'prompt-corner-' + userId;
+  if (db && dbName === name) return; // opening it twice would stop signing out from clearing this device
+  db?.close(); db = null; dbName = name;
   const req = indexedDB.open(dbName, 1);
   req.onupgradeneeded = () => {
     const d = req.result;
@@ -35,6 +38,7 @@ export async function openLocal(userId) {
     d.createObjectStore('files', { keyPath: ['showId', 'id'] }).createIndex('show', 'showId');
   };
   db = await wrap(req);
+  const mine = db; mine.onversionchange = () => { mine.close(); if (db === mine) db = null; }; // signed out in another tab
   const t = db.transaction('meta', 'readwrite'), m = t.objectStore('meta');
   clientId = await wrap(m.get('clientId'));
   if (!clientId) m.put(clientId = uid(), 'clientId');
@@ -43,7 +47,8 @@ export async function openLocal(userId) {
 }
 export async function wipeLocal() {
   db?.close(); db = null;
-  await wrap(indexedDB.deleteDatabase(dbName)).catch(() => {});
+  const req = indexedDB.deleteDatabase(dbName);
+  await new Promise((ok) => { req.onsuccess = req.onerror = req.onblocked = ok; }); // blocked: it goes once another tab lets go
 }
 const all = (store, showId) => {
   const s = db.transaction(store).objectStore(store);
@@ -180,7 +185,7 @@ class ShowStore {
       if (e.status === 404) { this.gone = true; await forgetShow(this.id); this.emit(); }
       else if (e.status === 401) this.setStatus('signedout');
       else if (e.status === 0 || e.status >= 500) this.setStatus('offline');
-      else { console.error(e); this.setStatus('error', e.message); }
+      else { if (!e.more?.held) console.error(e); this.setStatus('error', e.message); }
     }
   }
   async syncOnce() {

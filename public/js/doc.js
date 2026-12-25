@@ -34,9 +34,10 @@ export function loadScript(showId, script) {
   }
   return docs.get(key);
 }
-async function build(showId, script) {
-  const blob = await getFile(showId, script.fileId);
-  if (script.format === 'text') {
+const build = async (showId, script) => readDoc(await getFile(showId, script.fileId), script.format);
+/** Pages of a script from its bytes. */
+export async function readDoc(blob, format) {
+  if (format === 'text') {
     const pages = paginate(await blob.text());
     return {
       count: pages.length, ratios: pages.map(() => 11 / 8.5),

@@ -2,11 +2,13 @@ import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../server/db.js';
 import { createApp } from '../server/app.js';
+import { codeSenders } from '../server/codes.js';
+import { createServer } from 'node:http';
 
-let db, srv, base;
+let db, srv, base; const mail = [], texts = [];
 before(async () => {
   db = await openDb({ dir: 'memory://', url: process.env.TEST_DATABASE_URL || '' });
-  srv = createApp(db).listen(0);
+  srv = createApp(db, { senders: { email: { send: async (to, code) => { mail.push([to, code]); return true; } }, sms: { send: async (to) => { texts.push(to); return to !== '+19995550000'; }, check: async (to, code) => code === '246810' } } }).listen(0);
   await new Promise((r) => srv.once('listening', r));
   base = `http://127.0.0.1:${srv.address().port}/api`;
 });
@@ -224,9 +226,12 @@ test('shows are backed up before they change, for editors only', async () => {
 test('roles shown in chat and on profiles are the ones an owner gave', async () => {
   await owner('POST', '/shows', { id: 'rl', title: 'Rolling' }); const mate = client(), id = (await mate('POST', `/invite/${(await owner('POST', '/shows/rl/invites', { role: 'viewer' })).body.token}`, acct('mate'))).body.user.id;
   const mine = (await owner('GET', '/me')).body.user.id, dm = 'dm:' + [mine, id].sort().join(':'), seen = async () => (await owner('GET', '/chat')).body.people.find((p) => p.id === id).role;
-  assert.equal(await seen(), 'View only'); const rid = (await owner('POST', '/shows/rl/roles', { name: 'Fly Crew', access: 'viewer' })).body.id; await owner('PUT', `/shows/rl/members/${id}/roles`, { roles: [rid] }); assert.equal(await seen(), 'Fly Crew');
+  assert.equal(await seen(), ''); const rid = (await owner('POST', '/shows/rl/roles', { name: 'Fly Crew', access: 'viewer' })).body.id; await owner('PUT', `/shows/rl/members/${id}/roles`, { roles: [rid] }); assert.equal(await seen(), '');
+  assert.equal((await mate('GET', '/chat')).body.people.find((p) => p.id === mine).role, 'Owner');
   await mate('POST', '/chat/messages', { id: 'rl1', channel: 'show:rl', body: 'hi' }); await mate('POST', '/chat/messages', { id: 'rl2', channel: dm, body: 'hi' });
-  for (const ch of ['show:rl', dm]) assert.equal((await owner('GET', '/chat/messages?channel=' + ch)).body.messages[0].role, 'Fly Crew');
+  for (const [ch, r] of [['show:rl', 'Fly Crew'], [dm, '']]) assert.equal((await owner('GET', '/chat/messages?channel=' + ch)).body.messages[0].role, r);
+  for (const [ch, r] of [['show:rl', 'Owner, Developer'], [dm, 'Owner']]) { await owner('POST', '/chat/messages', { id: 'o' + r.length, channel: ch, body: 'yo' }); assert.equal((await mate('GET', '/chat/messages?channel=' + ch)).body.messages.at(-1).role, r); }
+  assert.deepEqual((await mate('GET', '/users/' + mine)).body.user.site, ['Owner', 'Developer']); assert.deepEqual((await mate('GET', '/me/roles')).body.site, []);
   assert.deepEqual((await owner('GET', '/users/' + id)).body.user.roles, [{ show: 'Rolling', role: 'Fly Crew' }]); assert.deepEqual((await mate('GET', '/me/roles')).body.roles, [{ show: 'Rolling', role: 'Fly Crew' }]);
   await owner('DELETE', '/shows/rl');
 });
@@ -241,14 +246,92 @@ test('a site admin runs every show and account, and nobody else can', async () =
   assert.ok(!(await owner('GET', '/shows')).body.shows.some((s) => s.id === 'hers')); const r = (await owner('POST', '/shows/hers/sync', { clientId: 'AD', since: 0, ops: [{ seq: 1, id: 'hers', type: 'show', patch: { title: 'Renamed' } }] })).body; assert.equal(r.role, 'owner'); assert.equal((await ann('GET', '/shows')).body.shows.find((s) => s.id === 'hers').title, 'Renamed');
   assert.equal((await ben('GET', '/shows/hers/members')).status, 404); assert.equal((await owner('GET', '/chat/messages?channel=show:hers')).status, 404); assert.equal((await owner('GET', '/shows/nope/members')).status, 404);
   assert.equal((await owner('PUT', `/admin/shows/hers/people/${benId}`, { role: 'editor' })).status, 200); assert.equal((await ben('GET', '/shows/hers/members')).status, 200); assert.equal((await owner('PUT', `/admin/shows/hers/people/${annId}`, { role: 'viewer' })).status, 400);
-  // Suspending signs someone out and keeps them out.
-  assert.equal((await owner('PUT', `/admin/users/${benId}`, { suspended: true })).status, 200); assert.equal((await ben('GET', '/shows')).status, 401); assert.equal((await ben('POST', '/login', acct('ben'))).status, 403);
+  // Someone suspended can sign in, and gets the message and nothing else.
+  assert.equal((await owner('PUT', `/admin/users/${benId}`, { suspended: true, suspendNote: 'See me first.' })).status, 200);
+  const shut = await ben('GET', '/shows'); assert.equal(shut.status, 403); assert.equal(shut.body.held.message, 'See me first.');
+  const again = await ben('POST', '/login', acct('ben')); assert.equal(again.status, 200); assert.ok(!again.body.user); assert.equal(again.body.held.message, 'See me first.'); assert.equal((await ben('GET', '/me')).body.user, null);
+  for (const [m, u] of [['GET', '/chat'], ['GET', '/shows/ad/members'], ['POST', '/shows'], ['PUT', '/me/profile'], ['GET', '/me/two-step'], ['POST', '/invite/x'], ['POST', '/signup']]) assert.equal((await ben(m, u, m === 'GET' ? undefined : {})).status, 403, u);
+  await owner('PUT', `/admin/users/${benId}`, { suspendNote: 'Changed.' }); assert.equal((await ben('GET', '/me')).body.held.message, 'Changed.');
   await owner('PUT', `/admin/users/${benId}`, { suspended: false }); assert.equal((await ben('POST', '/login', acct('ben'))).status, 200);
   assert.equal((await owner('PUT', `/admin/users/${benId}`, { email: 'ann@example.com' })).status, 409); assert.equal((await owner('PUT', `/admin/users/${benId}`, { name: 'Benny', email: 'BEN2@example.com' })).status, 200); assert.equal((await ben('GET', '/me')).body.user.email, 'ben2@example.com');
   assert.equal((await owner('PUT', `/admin/users/${me}`, { isAdmin: false })).status, 400); assert.equal((await owner('PUT', `/admin/users/${me}`, { suspended: true })).status, 400); assert.equal((await owner('DELETE', `/admin/users/${me}`)).status, 400);
-  await owner('PUT', `/admin/users/${benId}`, { isAdmin: true }); assert.equal((await ben('GET', '/admin')).status, 200); await owner('PUT', `/admin/users/${benId}`, { isAdmin: false }); assert.equal((await ben('GET', '/admin')).status, 403);
+  await owner('PUT', `/admin/users/${benId}`, { isAdmin: true }); assert.equal((await ben('GET', '/admin')).status, 200);
+  // Another admin can't take over the owner's account.
+  for (const [m, u, b] of [['PUT', '', { isAdmin: false }], ['PUT', '', { suspended: true }], ['PUT', '', { email: 'x@example.com' }], ['DELETE', ''], ['POST', '/sign-out'], ['POST', '/two-step-off']]) assert.equal((await ben(m, `/admin/users/${me}${u}`, b)).status, 403, m + u);
+  assert.equal((await ben('POST', `/users/${me}/reset-link`)).status, 403);
+  await owner('PUT', `/admin/users/${benId}`, { isAdmin: false }); assert.equal((await ben('GET', '/admin')).status, 403);
   // Deleting the only owner hands the show to the admin.
   assert.equal((await owner('DELETE', `/admin/users/${annId}`)).body.kept, 1); assert.equal((await ann('GET', '/shows')).status, 401); assert.equal((await owner('GET', '/shows')).body.shows.find((s) => s.id === 'hers').role, 'owner');
   await owner('PUT', '/admin/notice', { text: 'Tech on Friday' }); assert.equal((await ben('GET', '/notice')).body.text, 'Tech on Friday'); await owner('PUT', '/admin/notice', { text: '' });
   assert.ok((await got()).log.some((l) => /Deleted the account of ann/.test(l.what))); await owner('DELETE', '/shows/hers'); await owner('DELETE', '/shows/ad');
+});
+
+test('anyone can make an account, until the admin says otherwise', async () => {
+  const c = client(); assert.equal((await c('GET', '/me')).body.signup, true);
+  const u = (await c('POST', '/signup', { ...acct('nia'), isAdmin: true })).body.user; assert.equal(u.isAdmin, false); assert.deepEqual((await c('GET', '/shows')).body.shows, []);
+  assert.equal((await client()('POST', '/signup', acct('nia'))).status, 409); assert.equal((await client()('POST', '/signup', { ...acct('zed'), password: 'short' })).status, 400);
+  assert.equal((await c('PUT', '/admin/signup', { on: false })).status, 403); await owner('PUT', '/admin/signup', { on: false });
+  assert.equal((await client()('GET', '/me')).body.signup, false); assert.equal((await client()('POST', '/signup', acct('zed'))).status, 403); await owner('PUT', '/admin/signup', { on: true });
+});
+
+test('role templates: admins make them, any owner brings them in', async () => {
+  const c = client(); await c('POST', '/login', acct('nia')); await c('POST', '/shows', { id: 'tp', title: 'Nia Show' });
+  assert.equal((await c('POST', '/admin/role-templates', { name: 'X', access: 'viewer' })).status, 403);
+  await owner('POST', '/admin/role-templates', { name: 'Fly Crew, Props, props', access: 'viewer' }); await owner('POST', '/admin/role-templates', { name: 'Deputy', access: 'editor' });
+  let t = (await c('GET', '/role-templates')).body.roles; assert.deepEqual(t.map((r) => r.name), ['Deputy', 'Fly Crew', 'Props']);
+  await c('POST', '/shows/tp/roles', { name: 'fly crew', access: 'viewer' });
+  assert.equal((await c('POST', '/shows/tp/roles/import', { ids: t.map((r) => r.id) })).body.added, 2); assert.equal((await c('POST', '/shows/tp/roles/import', { ids: t.map((r) => r.id) })).body.added, 0);
+  assert.deepEqual((await c('GET', '/shows/tp/members')).body.roles.map((r) => [r.name, r.access]).sort(), [['Deputy', 'editor'], ['Props', 'viewer'], ['fly crew', 'viewer']]);
+  assert.equal((await client()('POST', '/shows/s1/roles/import', { ids: [] })).status, 401);
+  await owner('PUT', '/admin/role-templates/' + t[0].id, { name: 'Deputy SM', access: 'viewer' }); await owner('DELETE', '/admin/role-templates/' + t[1].id);
+  assert.deepEqual((await c('GET', '/role-templates')).body.roles.map((r) => r.name), ['Deputy SM', 'Props']);
+});
+
+test('the script link gives the script and nothing else', async () => {
+  await owner('POST', '/shows', { id: 'sl', title: 'Linked' }); const S = '/shows/sl', r = (seq, id, type, patch) => ({ seq, id, type, patch });
+  await owner('PUT', S + '/files/pdf1', new Uint8Array([37, 80, 68, 70]), { 'X-File-Type': 'application/pdf' }); await owner('PUT', S + '/files/priv1', new Uint8Array([9]), { 'X-File-Type': 'application/pdf' });
+  await owner('POST', S + '/sync', { clientId: 'SL', since: 0, ops: [r(1, 'sc', 'script', { fileId: 'pdf1', format: 'pdf', firstPage: 2, title: 'HUSH1' }), r(2, 'd', 'dept', { code: 'LxQ', name: 'Lights', color: '#123456' }), r(3, 'q', 'cue', { kind: 'cue', dept: 'd', number: '1', page: 1, x: 0.5, y: 0.5, text: 'HUSH2', chartId: 'HUSH3' }), r(4, 'n', 'cue', { kind: 'note', text: 'Cross left', page: 1, x: 0.5, y: 0.6 }), r(5, 'run1', 'run', { notes: 'HUSH4', startedAt: 1 }), r(6, 'f', 'file', { name: 'HUSH5', fileId: 'priv1' })] });
+  assert.equal((await stranger('GET', '/public-script/null')).status, 404); assert.equal((await editor('POST', S + '/share', { on: true, kind: 'script' })).status, 404);
+  const { token } = (await owner('POST', S + '/share', { on: true, kind: 'script' })).body, P = '/public-script/' + token, d = (await stranger('GET', P)).body;
+  assert.equal(d.title, 'Linked'); assert.equal(d.cues.length, 2); assert.equal(d.cues.find((c) => c.id === 'n').text, 'Cross left'); assert.ok(!/HUSH/.test(JSON.stringify(d)), JSON.stringify(d));
+  assert.equal((await stranger('GET', P + '/file')).body.length, 4); assert.equal((await stranger('GET', '/public/' + token)).status, 404); assert.equal((await client()('GET', S + '/files/pdf1')).status, 401);
+  const files = (await owner('POST', S + '/share', { on: true })).body.token; assert.equal((await stranger('GET', '/public-script/' + files)).status, 404); assert.equal((await stranger('GET', '/public/' + files)).status, 200); assert.ok(!JSON.stringify((await stranger('GET', '/public/' + files)).body).includes('pdf1'));
+  await owner('PUT', S + '/share', { cues: false }); const bare = (await stranger('GET', P)).body; assert.deepEqual([bare.cues, bare.marks, bare.scenes, bare.depts], [[], [], [], []]);
+  await owner('POST', S + '/share', { on: false, kind: 'script' }); assert.equal((await stranger('GET', P)).status, 404); assert.equal((await stranger('GET', P + '/file')).status, 404); assert.equal((await stranger('GET', '/public/' + files)).status, 200); await owner('DELETE', S);
+});
+
+test('two-step sign-in: codes, recovery codes, and no way round it', async () => {
+  const c = client(), me = acct('tess'); await c('POST', '/signup', me); const id = (await c('GET', '/me')).body.user.id;
+  const add = async (kind, extra, code) => { const s = await c('POST', '/me/two-step/start', { kind, ...extra }); assert.equal(s.status, 200, JSON.stringify(s.body)); return c('POST', '/me/two-step/finish', { token: s.body.token, code: code ?? mail.at(-1)[1] }); };
+  // An old session has to type the password again.
+  await db.q("update sessions set confirmed_at = now() - interval '1 hour' where user_id=$1", [id]); const no = await c('POST', '/me/two-step/start', { kind: 'email' }); assert.equal(no.status, 403); assert.equal(no.body.code, 'confirm');
+  assert.equal((await c('POST', '/me/confirm', { password: 'wrong' })).status, 400); assert.equal((await c('POST', '/me/confirm', { password: me.password })).status, 200);
+  assert.equal((await add('email', {}, '000')).status, 400); const { codes } = (await add('email')).body; assert.equal(codes.length, 8); assert.equal(mail.at(-1)[0], 'tess@example.com');
+  assert.equal((await c('POST', '/me/two-step/start', { kind: 'sms', phone: '12' })).status, 400); assert.equal((await c('POST', '/me/two-step/start', { kind: 'sms', phone: '+1 999 555 0000' })).status, 502);
+  assert.equal((await add('sms', { phone: '(212) 555-0142' }, '246810')).body.codes, null); assert.equal(texts.at(-1), '+12125550142');
+  const d = client(), login = async () => (await d('POST', '/login', me)).body.twoStep; let s = await login();
+  assert.deepEqual(s.methods, [{ kind: 'email', to: 't•••@example.com' }, { kind: 'sms', to: '••• 0142' }]); assert.equal((await d('GET', '/me')).body.user, null); assert.equal((await d('GET', '/shows')).status, 401);
+  assert.equal((await d('POST', '/login/step', { token: s.token, kind: 'email', code: '123456' })).status, 401); // nothing was sent yet
+  await d('POST', '/login/send', { token: s.token, kind: 'email' }); assert.equal((await d('POST', '/login/send', { token: s.token, kind: 'email' })).status, 429); const good = mail.at(-1)[1];
+  assert.equal((await d('POST', '/login/step', { token: s.token, kind: 'sms', code: '246810' })).status, 401); assert.equal((await d('POST', '/me/two-step/finish', { token: s.token, code: good })).status, 401);
+  assert.equal((await d('POST', '/login/step', { token: s.token, kind: 'email', code: good })).body.user.name, 'tess'); assert.equal((await d('GET', '/shows')).status, 200);
+  assert.equal((await client()('POST', '/login/step', { token: s.token, kind: 'email', code: good })).status, 401); // used up
+  const take = async (kind, code) => (await d('POST', '/login/step', { token: s.token, kind, code })).status;
+  await d('POST', '/logout'); s = await login(); assert.equal(await take('recovery', codes[0].toUpperCase()), 200); s = await login(); assert.equal(await take('recovery', codes[0]), 401);
+  await db.q("update login_steps set expires_at = now() - interval '1 second'"); assert.equal(await take('recovery', codes[1]), 401);
+  // Too many wrong codes ends it, even with the right one.
+  s = await login(); await d('POST', '/login/send', { token: s.token, kind: 'sms' }); for (let i = 0; i < 6; i++) assert.equal(await take('sms', '111111'), 401); assert.equal(await take('sms', '246810'), 401);
+  // A reset link still needs the second step.
+  const link = (await owner('POST', `/users/${id}/reset-link`)).body.token; const viaReset = await client()('POST', '/reset/' + link, { password: 'brand new pass' }); assert.equal(viaReset.status, 200); assert.ok(viaReset.body.twoStep); assert.ok(!viaReset.body.user);
+  assert.ok((await owner('GET', '/admin')).body.users.find((u) => u.id === id).twoStep); assert.ok(!JSON.stringify((await owner('GET', '/admin')).body).includes('555'));
+  await owner('POST', `/admin/users/${id}/two-step-off`); assert.equal((await d('POST', '/login', { ...me, password: 'brand new pass' })).body.user.name, 'tess'); assert.equal((await db.q('select * from recovery_codes where user_id=$1', [id])).length, 0);
+});
+
+test('codes go out through the email and text services', async () => {
+  const seen = [], web = createServer((q, r) => { let b = ''; q.on('data', (x) => { b += x; }).on('end', () => { seen.push([q.url, q.headers, b]); r.setHeader('content-type', 'application/json'); r.statusCode = /bad/.test(b) ? 400 : 201; r.end(JSON.stringify({ status: /Code=1234/.test(b) ? 'approved' : 'pending' })); }); }).listen(0); await new Promise((r) => web.once('listening', r)); const at = 'http://127.0.0.1:' + web.address().port;
+  assert.deepEqual(Object.keys(codeSenders({ BREVO_API_KEY: 'k' })), []);
+  const s = codeSenders({ BREVO_API_KEY: 'k', MAIL_FROM: 'Our SM <sm@example.com>', BREVO_URL: at, TWILIO_ACCOUNT_SID: 'AC1', TWILIO_AUTH_TOKEN: 't', TWILIO_VERIFY_SID: 'VA1', TWILIO_URL: at });
+  assert.equal(await s.email.send('a@example.com', '123456'), true); assert.equal(await s.email.send('bad@example.com', '1'), false); assert.equal(seen[0][0], '/v3/smtp/email'); assert.equal(seen[0][1]['api-key'], 'k'); const m = JSON.parse(seen[0][2]); assert.deepEqual(m.sender, { name: 'Our SM', email: 'sm@example.com' }); assert.match(m.textContent, /123456/);
+  assert.equal(await s.sms.send('+12125550142'), true); assert.equal(seen[2][0], '/v2/Services/VA1/Verifications'); assert.equal(seen[2][2], 'To=%2B12125550142&Channel=sms'); assert.equal(await s.sms.check('+12125550142', '1234'), true); assert.equal(await s.sms.check('+12125550142', '9'), false);
+  web.closeAllConnections(); web.close(); assert.equal(await s.sms.send('+12125550142'), false);
 });

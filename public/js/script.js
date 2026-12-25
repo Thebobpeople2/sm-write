@@ -5,7 +5,7 @@ import { readCues } from './readcues.js';
 import { Scenes } from './scenes.js';
 import { CheckPanel } from './check.js';
 import { checkCues } from './checkcues.js';
-import { uid, byOrder, byPlace, between, suggestNumber, cueLabel, isVisible, deleteCueOps, scriptOrder, buildSteps, pageRef, pageName, textTall, scaleFmt, refit, HIGHLIGHTS, COLORS, textColors, pageRange, DEFAULT_DEPTS, parseTimer, mmss, sceneMarks, markScene } from './logic.js';
+import { uid, byOrder, byPlace, between, suggestNumber, cueLabel, isVisible, TEXT_LINE, deleteCueOps, scriptOrder, buildSteps, pageRef, pageName, textTall, scaleFmt, refit, HIGHLIGHTS, COLORS, textColors, pageRange, DEFAULT_DEPTS, parseTimer, mmss, sceneMarks, markScene } from './logic.js';
 import { Overlay, settle, marker, margins, pageTotal, homeX, cueColor, CUE_SIZE, NOTE } from './overlay.js';
 import { RichText } from './richtext.js';
 import { useLayers } from './layers.js';
@@ -26,7 +26,7 @@ export function useDoc(store, on = true) {
 /** One script page. The page image is drawn only when it is near the screen. */
 export function Page({ doc, n, width, mg, cues, marks = [], depts, onDraw, onOpen, naming, onNamed, ...rest }) {
   const ref = useRef(), canvas = useRef(), [near, setNear] = useState(false), ratio = doc.ratios[n - 1], h = width * ratio, placed = near ? settle(cues, depts, mg, ratio) : [];
-  const nameAt = () => { const m = marks.find((x) => x.id === naming), p = placed.find((x) => x.c.id === naming); return m ? { mark: m, x: m.x, y: m.y } : p && { x: p.lx, y: p.ly - p.th, fs: p.fs, color: cueColor(p.c, depts), value: p.c.kind === 'note' ? p.c.text : p.c.kind === 'timer' ? cueLabel(p.c, depts) : p.c.number }; };
+  const nameAt = () => { const m = marks.find((x) => x.id === naming), p = placed.find((x) => x.c.id === naming); return m ? { mark: m, x: m.x, y: m.y } : p && { x: p.lx, y: p.ly - p.th, fs: p.fs, color: p.c.color || cueColor(p.c, depts), value: p.c.kind === 'note' ? p.c.text : p.c.kind === 'timer' ? cueLabel(p.c, depts) : p.c.number }; };
   const spot = near && naming && nameAt();
   useEffect(() => { const io = new IntersectionObserver(([e]) => setNear(e.isIntersecting), { rootMargin: '900px' }); io.observe(ref.current); return () => io.disconnect(); }, []);
   useEffect(() => {
@@ -138,10 +138,10 @@ export function Script({ store, openChart, onDownload }) {
   const clickLayer = (id) => (!edit ? null : mode === 'cue' && active === id ? stop() : start('cue', id, stby && id !== 'note'));
 
   function addCue(pos) {
-    const id = uid(), c = { ...pos, kind, dept, order: Date.now(), size: recall('cueSize', CUE_SIZE) };
+    const id = uid(), c = { ...pos, kind, dept, order: Date.now(), size: kind === 'timer' ? recall('size', 14) : recall('cueSize', CUE_SIZE) };
     if (kind === 'cue' && depts.get(dept)?.code) c.number = suggestNumber(cues, dept, { id, ...pos });
     if (kind === 'timer') c.secs = recall('secs', 30);
-    if (doc) { // fix the text's place now, so later cues never push it around
+    if (doc && kind !== 'timer') { // fix the text's place now, so later cues never push it around
       const p = settle([...cues.filter((x) => x.page === pos.page), { ...c, id }], depts, mg, doc.ratios[pos.page - 1]);
       Object.assign(c, { lx: p.at(-1).lx, ly: p.at(-1).ly });
     }
@@ -197,6 +197,7 @@ export function Script({ store, openChart, onDownload }) {
       if (isText) return addMark({ page: a.page, x: clamp(a.x, xMin, xMax - 0.02), y: a.y, text: 'Text', size: recall('size', 14), color: depts.get(dept)?.color || NOTE });
       if (isHl) return real ? addMark({ page: a.page, ...r, color: hue }) : toast('Drag across the words to highlight them.');
       if (mk === 'box') return addCue(real ? { page: a.page, x: r.x, y: r.y + r.h, w: r.w, h: r.h, shape: mk } : { page: a.page, x: clamp(a.x - 0.1, xMin, xMax - 0.2), y: Math.min(1, a.y + 0.011), w: 0.2, h: 0.022, shape: mk });
+      if (kind === 'timer') return addCue({ page: a.page, x: clamp(a.x, xMin, xMax - 0.02), y: Math.min(1, a.y + recall('size', 14) * TEXT_LINE / 2 / 612 / a.ratio) });
       addCue({ page: a.page, x: clamp(a.x, xMin, xMax - 0.01), y: Math.min(1, a.y + 0.009), shape: mk, h: 0.022 });
     });
   }
@@ -211,7 +212,8 @@ export function Script({ store, openChart, onDownload }) {
     follow(e, (ev) => {
       if (!last && Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 3) return;
       const own = spot(el, ev);
-      if (how === 'label') last = { lx: clamp(home.lx + own.x - a.x, xMin, xMax - home.tw), ly: clamp(home.ly + own.y - a.y, home.th, 0.998) };
+      if (r.kind === 'timer' && how === 'size') { const top = home.ly - home.th, size = clamp(Math.round((own.y - top) * own.ratio * 612 / TEXT_LINE), 4, 300); last = { size, y: Math.min(1, top + size * TEXT_LINE / 612 / own.ratio) }; }
+      else if (how === 'label') last = { lx: clamp(home.lx + own.x - a.x, xMin, xMax - home.tw), ly: clamp(home.ly + own.y - a.y, home.th, 0.998) };
       else if (how === 'size') {
         if (r.kind === 'text') { const size = clamp(Math.round(r.size * (own.y - r.y) * own.ratio * 612 / textTall(r)), 4, 300); last = { size, ...(r.fmt?.length ? { fmt: scaleFmt(r.fmt, size / r.size) } : {}) }; }
         else if (r.kind === 'highlight') last = { w: clamp(own.x - r.x, 0.01, xMax - r.x), h: Math.max(0.005, own.y - r.y) };
@@ -219,7 +221,7 @@ export function Script({ store, openChart, onDownload }) {
       } else {
         const pg = document.elementsFromPoint(ev.clientX, ev.clientY).find((x) => x.classList.contains('page')); if (!pg) return;
         const p = spot(pg, ev), w = r.w || 0, x = r.x + p.x - a.x, y = r.y + p.y - a.y;
-        last = isCue ? { page: p.page, x: clamp(x, xMin, xMax - w), y: clamp(y, r.h, 1), shape: r.shape, h: r.h, lx: home.lx, ly: home.ly }
+        last = r.kind === 'timer' ? { page: p.page, x: clamp(home.lx + p.x - a.x, xMin, xMax - home.tw), y: clamp(home.ly + p.y - a.y, home.th, 1) } : isCue ? { page: p.page, x: clamp(x, xMin, xMax - w), y: clamp(y, r.h, 1), shape: r.shape, h: r.h, lx: home.lx, ly: home.ly }
           : { page: p.page, x: clamp(x, xMin, xMax - (w || 0.02)), y: clamp(y, 0, 1 - (r.h || 0.01)) };
       }
       setGhost({ id: r.id, ...last });
@@ -316,8 +318,8 @@ function MarkEditor({ store, edit, mark, deptList, remove, setGhost, setHue, bac
 
 function CueEditor({ store, edit, cue, depts, layers, doc, openChart, remove, swap, cues, first, back }) {
   const save = (patch) => store.mutate([{ id: cue.id, type: 'cue', patch }]), charts = store.list('chart').slice().sort(byOrder);
-  const note = cue.kind === 'note', timer = cue.kind === 'timer', plain = !note && !depts.get(cue.dept)?.code, size = cue.size || CUE_SIZE;
-  const resize = (n) => { n = Math.min(300, Math.max(4, Math.round(n * 10) / 10)); keep('cueSize', n); save({ size: n }); };
+  const note = cue.kind === 'note', timer = cue.kind === 'timer', plain = !note && !depts.get(cue.dept)?.code, size = cue.size || CUE_SIZE, asText = timer && !cue.printed;
+  const resize = (n) => { n = Math.min(300, Math.max(4, Math.round(n * 10) / 10)); keep(timer ? 'size' : 'cueSize', n); save({ size: n }); };
   const i = cues.findIndex((c) => c.id === cue.id);
   return html`<section class="group"><button class="ghost back" onClick=${back}>← Cue list</button><h3><i style=${{ background: cueColor(cue, depts) }}></i>${cueLabel(cue, depts)}</h3>
     ${timer && html`<div class="row2"><${Field} label="Time, such as 25 or 1:30" value=${mmss(cue.secs || 0)} disabled=${!edit} onSave=${(v) => { const t = parseTimer(v); t ? save({ secs: t.secs }) : toast('Type a time, such as 25 or 1:30.'); }} /><${Field} label="What it is for" maxlength="60" value=${cue.number} disabled=${!edit} onSave=${(v) => save({ number: v.trim() })} /></div>
@@ -330,10 +332,10 @@ function CueEditor({ store, edit, cue, depts, layers, doc, openChart, remove, sw
     ${!note && !timer && doc && html`<label class="check"><input type="checkbox" disabled=${!edit} checked=${!!cue.showText} onChange=${(e) => save({ showText: e.target.checked })} />Show the description on the script</label>`}
     ${!note && !timer && html`<label class="check"><input type="checkbox" disabled=${!edit} checked=${buildSteps(cues).some((s) => s.cues.includes(cue) && s.cues[0] !== cue)} onChange=${(e) => save({ joined: e.target.checked, group: null })} />Call together with the ${cue.kind} above</label>`}
     ${cue.plain && !note && !timer && html`<label class="check"><input type="checkbox" disabled=${!edit} checked=${false} onChange=${() => save({ plain: false })} />Write ${depts.get(cue.dept)?.code || 'the layer code'} before it</label>`}
-    ${doc && html`${(cue.printed || cue.printed === false) && html`<label class="check"><input type="checkbox" disabled=${!edit} checked=${!!cue.printed} onChange=${(e) => save({ printed: e.target.checked })} />Already written on the script page. Untick to draw it as a movable cue.</label>`}${edit && !cue.printed && html`<div class="size"><${NumField} label="Text size (points)" value=${size} min=${4} max=${300} onSave=${resize} /><button aria-label="Smaller" onClick=${() => resize(size - 1)}>A−</button><button aria-label="Larger" onClick=${() => resize(size + 1)}>A+</button></div>`}
-    <div class="row2"><label class="field"><span>Marker</span><select disabled=${!edit} value=${marker(cue).shape} onChange=${(e) => { const m = marker(cue), w = cue.w || 0.2; save({ shape: e.target.value, y: m.y, h: m.h, ...(e.target.value === 'box' ? { w, x: Math.min(cue.x ?? 0.7, 1 - w) } : {}) }); }}>${SHAPES.map(([k, l]) => html`<option value=${k}>${l}</option>`)}</select></label>
+    ${doc && html`${(cue.printed || cue.printed === false) && html`<label class="check"><input type="checkbox" disabled=${!edit} checked=${!!cue.printed} onChange=${(e) => save({ printed: e.target.checked })} />Already written on the script page. Untick to draw it as a movable cue.</label>`}${edit && !cue.printed && html`<div class="size"><${NumField} label="Text size (points)" value=${size} min=${4} max=${300} onSave=${resize} /><button aria-label="Smaller" onClick=${() => resize(size - 1)}>A−</button><button aria-label="Larger" onClick=${() => resize(size + 1)}>A+</button></div>${timer && html`<div class="field"><span>Colour</span><div class="swatches">${textColors(layers).map((c) => html`<button type="button" aria-label=${'Colour ' + c} aria-pressed=${c === (cue.color || cueColor(cue, depts)).toLowerCase()} style=${{ background: c }} onClick=${() => save({ color: c })}></button>`)}</div></div>`}`}
+    <div class="row2">${!asText && html`<label class="field"><span>Marker</span><select disabled=${!edit} value=${marker(cue).shape} onChange=${(e) => { const m = marker(cue), w = cue.w || 0.2; save({ shape: e.target.value, y: m.y, h: m.h, ...(e.target.value === 'box' ? { w, x: Math.min(cue.x ?? 0.7, 1 - w) } : {}) }); }}>${SHAPES.map(([k, l]) => html`<option value=${k}>${l}</option>`)}</select></label>`}
       <${NumField} label=${`Page (1 to ${doc.count - first + 1})`} min=${2 - first} max=${doc.count - first + 1} value=${cue.page - first + 1} disabled=${!edit} onSave=${(p) => save({ page: Math.round(p) + first - 1 })} /></div>
-    ${edit && !cue.printed && html`<p class="hint">Drag the text or the marker on the script. Each moves on its own.</p>`}`}
+    ${edit && !cue.printed && html`<p class="hint">${timer ? 'Drag it on the script to move it, or drag its corner to resize.' : 'Drag the text or the marker on the script. Each moves on its own.'}</p>`}`}
     <label class="field"><span>Stage chart from here</span><select disabled=${!edit} value=${cue.chartId || ''} onChange=${(e) => save({ chartId: e.target.value || null })}><option value="">None</option>${charts.map((c, n) => html`<option value=${c.id}>${n + 1}. ${c.name}</option>`)}</select></label>
     ${cue.chartId && store.get(cue.chartId) && html`<button class="block" onClick=${() => openChart(cue.chartId)}>Open this chart</button>`}
     ${edit && html`<div class="row">${!doc && html`<button disabled=${i <= 0} onClick=${() => swap(cue, -1)}>Move up</button><button disabled=${i >= cues.length - 1} onClick=${() => swap(cue, 1)}>Move down</button>`}<button class="danger-text" onClick=${() => remove(cue)}>Delete</button></div>`}</section>`;
