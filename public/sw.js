@@ -1,4 +1,5 @@
 const CACHE = 'prompt-corner-__VERSION__';
+// The 'prompt-corner' names here, in store.js and in backups are from the app's first name. Changing them would lose offline work and old backups.
 const FILES = ['__FILES__'];
 
 self.addEventListener('install', (e) => {

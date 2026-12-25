@@ -1,4 +1,4 @@
-# Prompt Corner
+# SM Write
 
 Stage charts, a prompt script and show calling for a stage management team. It runs in the browser, keeps working offline, and syncs when a connection returns.
 

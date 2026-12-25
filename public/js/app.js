@@ -33,7 +33,7 @@ function Account({ mode, onDone, token, invite, onSwitch }) {
     } catch (x) { setErr(x.message); setBusy(false); }
   }
   return html`<main class="door"><form onSubmit=${submit}><img src="/icon.svg" alt="" width="44" height="44" />
-    <h1>${{ setup: 'Set up Prompt Corner', login: 'Prompt Corner', join: `Join ${invite?.title}`, reset: 'Choose a new password' }[mode]}</h1>
+    <h1>${{ setup: 'Set up SM Write', login: 'SM Write', join: `Join ${invite?.title}`, reset: 'Choose a new password' }[mode]}</h1>
     <p>${{ setup: 'You are the first person here, so this account becomes the site admin. Everyone else joins by invite link.', login: 'Sign in to open your shows.', join: `You've been invited as ${invite?.role === 'editor' ? 'an editor' : 'a viewer'}. Create an account to continue.`, reset: 'You will be signed in with it straight away.' }[mode]}</p>
     ${make && input('name', 'Your name', 'text', 'name')}${mode !== 'reset' && input('email', 'Email', 'email', 'email')}${input('password', mode === 'login' ? 'Password' : 'Password (at least 8 characters)', 'password', mode === 'login' ? 'current-password' : 'new-password')}
     ${err && html`<p class="error" role="alert">${err}</p>`}<button class="primary big" disabled=${busy}>${{ setup: 'Create admin account', login: 'Sign in', join: 'Create account and join', reset: 'Save password' }[mode]}</button>
@@ -66,7 +66,7 @@ function Home({ user, signedOut, signIn, onOut }) {
   async function create(e) { e.preventDefault(); if (!title.trim()) return; const s = await createShow(title.trim(), depts); s.sync(); go(`/show/${s.id}/script`); }
   async function sample() { const d = depts(), s = await createShow('The Last Ferry (example)', () => d); s.mutate(await sampleOps(s.id, d.map((x) => ({ id: x.id, code: x.patch.code }))), { undo: false }); await s.flush(); s.sync(); go(`/show/${s.id}/script`); }
   async function openExample() { setCopying(true); try { const s = await copyExample(); s.sync(); go(`/show/${s.id}/script`); } catch (e) { toast(e.message); setCopying(false); } }
-  async function bring() { const f = await pickFile('.promptcorner,application/json'); if (!f) return; try { const s = await restore(f); s.sync(); go(`/show/${s.id}/script`); } catch (e) { toast(e.message); } }
+  async function bring() { const f = await pickFile('.smwrite,.promptcorner,application/json'); if (!f) return; try { const s = await restore(f); s.sync(); go(`/show/${s.id}/script`); } catch (e) { toast(e.message); } }
   return html`<div class="home"><${TopBar} user=${user} />
     ${signedOut && html`<div class="banner">You've been signed out. Your work is still on this device. <button onClick=${signIn}>Sign in to sync</button></div>`}
     ${notice && html`<div class="banner" role="status">${notice}</div>`}
@@ -103,7 +103,7 @@ function Loaded({ store, tab, chartId, user, signIn }) {
     };
     addEventListener('keydown', f); return () => removeEventListener('keydown', f);
   }, [store]);
-  useEffect(() => { document.title = `${store.show.title} · Prompt Corner`; return () => { document.title = 'Prompt Corner'; }; }, [store.show.title]);
+  useEffect(() => { document.title = `${store.show.title} · SM Write`; return () => { document.title = 'SM Write'; }; }, [store.show.title]);
   if (store.gone) return html`<div class="empty"><h2>You no longer have access to this show</h2><p>It was deleted, or an owner removed you.</p><a href="#/">Back to shows</a></div>`;
   const st = store.status, base = `#/show/${store.id}/`, tabs = [['script', 'Script'], ['charts', 'Charts'], ['call', 'Call'], ['files', 'Files'], ['team', 'Team'], ['settings', 'Settings']];
   return html`<div class=${'show tab-' + tab}><header class="bar"><a class="home-link" href="#/" aria-label="All shows"><img src="/icon.svg" alt="" width="26" height="26" /></a><b class="title">${store.show.title}</b>
@@ -154,14 +154,14 @@ function App() {
   if (route[0] === 'reset') return html`<${Account} mode="reset" token=${route[1]} onDone=${(r) => enter(r.user)} />`;
   if (joining && st.phase !== 'setup') {
     if (!invite) return null;
-    if (invite.error) return html`<main class="door"><div><h1>This invite didn't open</h1><p>${invite.error}</p><a href="#/">Go to Prompt Corner</a></div></main>`;
+    if (invite.error) return html`<main class="door"><div><h1>This invite didn't open</h1><p>${invite.error}</p><a href="#/">Go to SM Write</a></div></main>`;
     if (st.phase === 'in' && !st.signedOut) return html`<main class="door"><div><h1>Join ${invite.title}</h1><p>You're signed in as ${st.user.name}.</p><button class="primary big" onClick=${() => api('POST', '/invite/' + joining).then((r) => enter(r.user, r.showId)).catch((e) => toast(e.message))}>Join show</button></div></main>`;
     if (st.haveAccount || st.signedOut) return html`<${Account} key="l" mode="login" onDone=${async (r) => { const j = await api('POST', '/invite/' + joining); await enter(r.user, j.showId); }} />`;
     return html`<${Account} key="j" mode="join" token=${joining} invite=${invite} onSwitch=${() => setSt({ ...st, haveAccount: true })} onDone=${(r) => enter(r.user, r.showId)} />`;
   }
   if (st.phase === 'setup' || st.phase === 'login') return html`<${Account} key=${st.phase} mode=${st.phase} onDone=${(r) => enter(r.user)} />`;
   if (st.phase === 'offline') return html`<main class="door"><div><h1>Can't connect</h1><p>${st.message}</p><p class="hint">Sign in once on this device while online. After that, your shows open without a connection.</p><button class="primary" onClick=${boot}>Try again</button></div></main>`;
-  if (st.phase === 'nostorage') return html`<main class="door"><div><h1>This browser is blocking storage</h1><p>Prompt Corner keeps your shows on this device so they work offline. Leave private browsing or allow site data, then reload.</p></div></main>`;
+  if (st.phase === 'nostorage') return html`<main class="door"><div><h1>This browser is blocking storage</h1><p>SM Write keeps your shows on this device so they work offline. Leave private browsing or allow site data, then reload.</p></div></main>`;
   if (route[0] === 'me') return html`<div class="home"><${TopBar} user=${st.user} /><${ProfilePage} user=${st.user} onUser=${onUser} signOut=${signOut} /></div>`;
   if (route[0] === 'admin' && st.user.isAdmin) return html`<div class="home"><${TopBar} user=${st.user} /><${AdminPage} user=${st.user} go=${go} /></div>`;
   if (route[0] === 'chat') return html`<div class="show"><${TopBar} user=${st.user} /><${ChatPage} me=${st.user} channel=${route[1] ? decodeURIComponent(route[1]) : null} /></div>`;

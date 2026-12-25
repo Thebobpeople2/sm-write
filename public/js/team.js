@@ -60,12 +60,12 @@ export async function backup(store, drive = false) {
       try { const b = await api('GET', `/shows/${store.id}/drive/${id}?download`, null, { raw: true }); files.push({ id: data.fileId, type: data.mime || b.type, data: await toB64(b) }); records.push({ id, type: 'file', data }); } catch (e) { if (e.status !== 403 && e.status !== 404) throw e; left++; }
     }
   }
-  download(`${store.show.title} ${new Date().toISOString().slice(0, 10)}.promptcorner`, new Blob([JSON.stringify({ app: 'prompt-corner', version: 1, showId: store.id, records, files })], { type: 'application/json' }));
+  download(`${store.show.title} ${new Date().toISOString().slice(0, 10)}.smwrite`, new Blob([JSON.stringify({ app: 'prompt-corner', version: 1, showId: store.id, records, files })], { type: 'application/json' }));
   return left;
 }
 export async function restore(file) {
   let b; try { b = JSON.parse(await file.text()); } catch { /* handled below */ }
-  if (b?.app !== 'prompt-corner' || !Array.isArray(b.records) || !Array.isArray(b.files)) throw new Error("That isn't a Prompt Corner backup.");
+  if (b?.app !== 'prompt-corner' || !Array.isArray(b.records) || !Array.isArray(b.files)) throw new Error("That isn't an SM Write backup.");
   return copyShow(b.records, ' (restored)', b.files.map((f) => [f.id, async () => new Blob([Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0))], { type: f.type })]));
 }
 /** A copy of the example show the site admin chose, as this person's own. */
