@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as L from '../public/js/logic.js';
 import { readCues } from '../public/js/readcues.js';
+import { checkCues } from '../public/js/checkcues.js';
 
 const cue = (id, page, y, x = {}) => ({ id, page, y, kind: 'cue', dept: 'lx', ...x });
 
@@ -95,4 +96,27 @@ test('cues typed on a script are read, with wrapped labels and scenes', () => {
   assert.deepEqual(r.cues.map((c) => [c.page, c.kind, c.code, c.number, c.text]), [[2, 'cue', 'LxQ', '5 ↑', ''], [2, 'standby', 'Mics', 'Mics 8, 9, 12 & 13 ↑', ''], [2, 'cue', 'LxQ', '33', 'House Down'], [3, 'cue', 'SQ', 'Phone', ''], [3, 'cue', 'Mics', 'Mics 8 & 12 ↓ & 3, 4 ↑', ''], [4, 'cue', '', 'Fairy Lx ↓', ''], [4, 'cue', 'LxQ', '32', 'House Half'], [4, 'cue', 'LxQ', 'Lx Up ↑', ''], [5, 'standby', 'Mics', '11 ↓', '']]);
   assert.equal(r.first, 2); assert.deepEqual(r.scenes, [{ page: 2, endPage: 3 }, { page: 4, endPage: 4 }, { page: 4, before: 7, endPage: 5 }]);
   assert.deepEqual(readCues([at('MARGUERITE', 'House lights were low.', 'Spot the dog!')]).cues, []);
+});
+test('countdown times are read, and one starts with the GO above it', () => {
+  assert.deepEqual(['25', '1:30', 'WAIT 25 SECONDS', '2 min Curtain', 'x', '0'].map(L.parseTimer), [{ secs: 25, label: '' }, { secs: 90, label: '' }, { secs: 25, label: '' }, { secs: 120, label: 'Curtain' }, null, null]);
+  const t = { kind: 'timer', secs: 25 }, cs = [cue('t0', 1, 0.05, t), cue('a', 1, 0.1), cue('t', 1, 0.2, t), cue('m', 1, 0.3, { ...t, auto: false }), cue('b', 1, 0.4)];
+  assert.deepEqual(L.buildSteps(cs).map((s) => [s.kind, s.cues[0].id, (s.timers || []).map((x) => x.id).join()]), [['timer', 't0', ''], ['cue', 'a', 't'], ['timer', 'm', ''], ['cue', 'b', '']]);
+  const r = readCues([[{ t: 'LxQ 5', x: 0, y: 0.1, w: 0.1, h: 0.01 }, { t: 'WAIT 25 SECONDS', x: 0, y: 0.3, w: 0.1, h: 0.01 }]]); assert.deepEqual(r.cues.map((c) => [c.kind, c.secs]), [['cue', undefined], ['timer', 25]]);
+});
+test('the cue checker finds slips, and forgets the ones ignored', () => {
+  const D = new Map([['lx', { id: 'lx', code: 'LxQ', name: 'Lights' }], ['mic', { id: 'mic', code: '', name: 'Mics' }], ['sq', { id: 'sq', code: 'SQ', name: 'Sound' }]]);
+  const c = (id, kind, dept, number, o) => ({ id, kind, dept, number, page: 1, ...o }), run = (l) => checkCues(l, D).filter((x) => !x.ignored).map((x) => `${x.id} ${x.rule}`);
+  assert.deepEqual(run([c('s', 'standby', 'mic', 'Mics 8, 9, 12 & 13 ↑'), c('q', 'cue', 'mic', 'Mics 8, 9, 13 & 13 ↑')]), ['s leftover', 'q twice']);
+  assert.deepEqual(run([c('s', 'standby', 'lx', '5-7'), c('a', 'cue', 'lx', '5'), c('b', 'cue', 'lx', '6'), c('d', 'cue', 'lx', '7')]), []);
+  const l = [c('s', 'standby', 'lx', '1, 2, 3 & 4'), c('a', 'cue', 'lx', '1'), c('b', 'cue', 'lx', '2'), c('d', 'cue', 'lx', '4'), c('e', 'cue', 'lx', '3'), c('f', 'cue', 'lx', '9'), c('g', 'cue', 'sq', '1')], out = checkCues(l, D);
+  assert.deepEqual(out.map((x) => `${x.id} ${x.rule}`), ['e order', 'f nostby']); // sound never uses standbys
+  assert.deepEqual(run([c('q', 'cue', 'mic', 'Mic 3 ↑', { page: 1 }), c('s', 'standby', 'mic', 'Mic 3 ↑', { page: 1 }), c('t', 'standby', 'mic', 'Mic 4 ↑', { page: 1 }), c('u', 'cue', 'mic', 'Mic 4 ↓', { page: 1 })]), ['q late', 'u differs']);
+  l[5]['ok:nostby'] = out[1].msg; assert.deepEqual(run(l), ['e order']);
+});
+test('runs compare by scene, and a backup puts a show back', () => {
+  const r = (id, a, b, brk) => ({ id, startedAt: 0, endedAt: a + b + brk, 't:0': { kind: 'scene', id: 'x', label: '1.1' }, ['t:' + a]: { kind: 'scene', id: 'y', label: '1.2' }, ...(brk ? { ['t:' + (a + 1)]: { kind: 'event', event: 'break' }, ['t:' + (a + 1 + brk)]: { kind: 'event', event: 'resume' } } : {}) });
+  const { rows } = L.compareRuns([r('p', 100, 200, 0), r('q', 130, 200, 50)]);
+  assert.deepEqual(rows.map((x) => [x.key, x.cells, x.diff]), [['x', [100, 130], 30], ['y', [200, 200], 0], ['=net', [300, 330], 30], ['=breaks', [0, 50], 50], ['=all', [300, 380], 80]]);
+  const recs = new Map([['a', { id: 'a', type: 'cue', data: { y: 2, z: 1, m: { p: 1, q: 2 } } }], ['b', { id: 'b', type: 'cue', data: {}, deleted: true }], ['n', { id: 'n', type: 'cue', data: {} }], ['r', { id: 'r', type: 'run', data: {} }]]);
+  assert.deepEqual(L.putBack(recs, [{ id: 'a', type: 'cue', data: { y: 1, m: { q: 2, p: 1 } } }, { id: 'b', type: 'cue', data: {} }]), [{ id: 'a', type: 'cue', patch: { y: 1, z: null } }, { id: 'b', type: 'cue', patch: {}, deleted: false }, { id: 'n', type: 'cue', patch: {}, deleted: true }]);
 });

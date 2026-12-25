@@ -6,6 +6,9 @@ Stage charts, a prompt script and show calling for a stage management team. It r
 - **Layers**: click a layer to add a cue on it. Standbys, text and highlights belong to the layer they were made on, and hide and print with it.
 - **Charts**: place cast and set pieces on a scaled stage over your ground plan. See moves between charts and any performer's track.
 - **Call**: standby and GO with the space bar, show and act clocks, and break timing. Cues and scenes are in one list, in script order; cues marked on the same words are called together, and so are cues you group on the script page by holding Shift and clicking them. Each show ends with a performance report to print or download: your notes, and the time of day every scene and cue was called. Teammates can follow live.
+- **Countdowns**: put one on the script and it starts with the GO above it, or start one by hand while calling.
+- **Check**: finds missing standbys, numbers that don't match their standby, repeats and numbers out of order. Ignore any you meant.
+- **Compare runs**: scene and show lengths side by side for every performance.
 - **Files**: folders and files for the show. Editors manage them; cast and crew preview them with a link and no account. Mark items Team only to keep them off the link, or lock a file or folder with a password. Search, sort, star, move and download several at once as a zip.
 - **Team**: owners, editors and view-only members, who join by invite link. Owners make roles, such as Deputy Stage Manager, give them to people, and choose which roles can edit.
 - **Profiles and chat**: a picture, role and colour for each person, a chat for each show, and direct messages between people who share a show. Chat needs a connection.
@@ -50,7 +53,7 @@ Open the show list once while online, on each laptop, and wait a moment. Every s
 
 If two people change different things while apart, both changes are kept. If they change the same field, such as one performer's position in one chart, the one that syncs last wins.
 
-Download a backup from the Team tab before tech and before opening. It holds the script, cues and charts, but not the Files tab.
+The site backs each show up by itself, up to twice a day while it is being changed, and keeps the last 30 (Settings, Backups). Those are in the same database as the show, so also keep files of your own: download one before tech and before opening, or tick the box there to save one each day you open the show. A downloaded backup can include the Files tab.
 
 The Files tab needs a connection to upload and open files. Files are stored in the database, so they count toward its size limit.
 

@@ -48,10 +48,20 @@ function AddRole({ add }) {
 }
 
 const toB64 = (blob) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1] || ''); r.onerror = () => no(r.error); r.readAsDataURL(blob); });
-export async function backup(store) {
+/** Returns how many locked files had to be left out. */
+export async function backup(store, drive = false) {
   const records = [...store.recs.values()].filter((r) => !r.deleted && r.type !== 'folder' && r.type !== 'file').map(({ id, type, data }) => ({ id, type, data })), files = [];
   for (const id of new Set([...store.list('script').map((s) => s.fileId), store.show.planFile, store.show.poster].filter(Boolean))) { const b = await getFile(store.id, id); files.push({ id, type: b.type, data: await toB64(b) }); }
+  let left = 0;
+  if (drive) {
+    if (store.list('file').reduce((n, f) => n + (f.size || 0), 0) > 250e6) throw new Error('The Files tab is over 250 MB. Download it from there in parts.');
+    for (const { id, locked, ...data } of store.list('folder')) records.push({ id, type: 'folder', data });
+    for (const { id, locked, ...data } of store.list('file')) {
+      try { const b = await api('GET', `/shows/${store.id}/drive/${id}?download`, null, { raw: true }); files.push({ id: data.fileId, type: data.mime || b.type, data: await toB64(b) }); records.push({ id, type: 'file', data }); } catch (e) { if (e.status !== 403 && e.status !== 404) throw e; left++; }
+    }
+  }
   download(`${store.show.title} ${new Date().toISOString().slice(0, 10)}.promptcorner`, new Blob([JSON.stringify({ app: 'prompt-corner', version: 1, showId: store.id, records, files })], { type: 'application/json' }));
+  return left;
 }
 export async function restore(file) {
   let b; try { b = JSON.parse(await file.text()); } catch { /* handled below */ }
@@ -63,13 +73,13 @@ export async function copyExample() {
   const e = await api('GET', '/example/records');
   return copyShow(e.records, ' (example)', e.files.map((id) => [id, () => api('GET', '/example/files/' + id, null, { raw: true })]));
 }
-async function copyShow(records, suffix, files) {
+export async function copyShow(records, suffix, files) {
   const got = []; for (const [id, load] of files) got.push([id, await load()]); // everything first, so a failure leaves no half-made show
   const title = (records.find((r) => r.type === 'show')?.data.title || 'Show').replace(suffix, ''), store = await createShow(title + suffix), ids = new Map();
   for (const [id, blob] of got) ids.set(id, await saveFile(store.id, blob, blob.type));
   store.mutate(records.map((r) => {
     if (r.type === 'show') { const { title, ...rest } = r.data; return { id: store.id, type: 'show', patch: { ...rest, planFile: ids.get(rest.planFile) || null, poster: ids.get(rest.poster) || null } }; }
-    return { id: r.id, type: r.type, patch: r.type === 'script' ? { ...r.data, fileId: ids.get(r.data.fileId) } : r.data };
+    return { id: r.id, type: r.type, patch: r.type === 'script' || r.type === 'file' ? { ...r.data, fileId: ids.get(r.data.fileId) } : r.data };
   }), { undo: false });
   await store.flush();
   return store;

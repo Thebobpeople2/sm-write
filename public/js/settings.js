@@ -2,7 +2,7 @@ import { html, useState, useEffect, useStore, Field, ask, toast } from './ui.js'
 import { api, saveFile, forgetShow } from './store.js';
 import { useFileUrl } from './stage.js';
 import { pickImage } from './image.js';
-import { backup } from './team.js';
+import { Backups } from './backups.js';
 import { initials } from './logic.js';
 
 const date = (d, y) => new Date(d + 'T12:00').toLocaleDateString([], { month: 'short', day: 'numeric', ...(y ? { year: 'numeric' } : {}) });
@@ -17,7 +17,7 @@ export function Poster({ showId, show }) {
 
 export function ShowSettings({ store, user, leave }) {
   useStore(store);
-  const s = store.show, edit = store.canEdit, owner = store.role === 'owner', save = (patch) => store.mutate([{ id: store.id, type: 'show', patch }]), [busy, setBusy] = useState(false);
+  const s = store.show, edit = store.canEdit, owner = store.role === 'owner', save = (patch) => store.mutate([{ id: store.id, type: 'show', patch }]);
   async function picture() { const b = await pickImage(1200); if (b) save({ poster: await saveFile(store.id, b, 'image/jpeg') }); }
   async function destroy() {
     if (!await ask({ title: `Delete ${s.title}?`, body: 'This deletes the script, cues, charts, files, chat and runs for everyone. It cannot be undone. Download a backup first if you might want it.', action: 'Delete show' })) return;
@@ -31,8 +31,7 @@ export function ShowSettings({ store, user, leave }) {
   return html`<div class="settings"><section class="about"><div><${Poster} showId=${store.id} show=${s} />${edit && html`<div class="row"><button onClick=${picture}>${s.poster ? 'Change image' : 'Add an image'}</button>${s.poster && html`<button class="danger-text" onClick=${() => save({ poster: null })}>Remove</button>`}</div>`}</div>
       <div><h2>About the show</h2>${f('title', 'Title', { onSave: (v) => v.trim() && save({ title: v.trim() }) })}${f('theatre', 'Theatre')}${f('director', 'Director')}
         <div class="row2">${f('opens', 'First performance', { type: 'date' })}${f('closes', 'Last performance', { type: 'date' })}</div></div></section>
-    <section><h2>Backup</h2><p class="hint">One file with the script, cues, charts and scenes. It doesn't include the Files tab or chat. Restore it from the show list.</p>
-      <div class="row"><button disabled=${busy} onClick=${async () => { setBusy(true); await backup(store).catch((e) => toast('The backup failed. ' + e.message)); setBusy(false); }}>Download backup</button></div></section>
+    <${Backups} store=${store} go=${(id) => { location.hash = `/show/${id}/script`; }} />
     ${user.isAdmin && owner && html`<${ExampleBox} store=${store} />`}
     <section><h2>${owner ? 'Delete this show' : 'Leave this show'}</h2>${owner ? html`<p class="hint">Removes it for everyone on the team.</p><div class="row"><button class="danger" onClick=${destroy}>Delete show</button></div>` : html`<p class="hint">Only an owner can delete a show.</p><div class="row"><button onClick=${quit}>Leave show</button></div>`}</section></div>`;
 }

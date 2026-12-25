@@ -38,6 +38,7 @@ export function suggestNumber(cues, deptId, at) {
 export function cueLabel(cue, depts) {
   if (cue.kind === 'note') return 'Blocking';
   if (cue.kind === 'scene') return cue.name;
+  if (cue.kind === 'timer') return `${cue.number || 'Wait'} ${mmss(cue.secs || 0)}`;
   const d = depts.get(cue.dept), words = [cue.plain ? '' : d ? d.code : '?', cue.number].filter(Boolean).join(' ') || d?.name || 'Cue';
   return cue.kind === 'standby' ? `Stby ${words}` : words;
 }
@@ -78,13 +79,17 @@ export const scriptOrder = (cues) => placeCues(cues).map((x) => x.c);
     `joined: false` keeps a cue on its own.
     Scenes come in their own order, each before the cue it was moved to, or else at the top of its first page. */
 export function buildSteps(cues, scenes = []) {
-  const calls = [], groups = new Map(); let was, prev;
+  const calls = [], groups = new Map(); let was, prev, go;
   for (const { c, spot } of placeCues(cues.filter((x) => x.kind !== 'note'))) {
+    if (c.kind === 'timer') { // starts with the GO above it, unless it is set to be started by hand
+      if (go && c.auto !== false) (go.timers ||= []).push(c); else { calls.push({ kind: 'timer', cues: [c] }); prev = null; }
+      continue;
+    }
     const key = c.group && c.kind + c.group;
     let call = key ? groups.get(key) : prev && prev.kind === c.kind && (c.joined ?? was === spot) && prev;
     if (call) call.cues.push(c); else calls.push(call = { kind: c.kind, cues: [c] });
     if (key) groups.set(key, call);
-    was = spot; prev = call;
+    was = spot; prev = call; if (c.kind === 'cue') go = call;
   }
   const out = []; let at = 0;
   for (const s of scenes.slice().sort(byOrder)) {
@@ -100,6 +105,41 @@ export function buildSteps(cues, scenes = []) {
 export function deleteCueOps(cues, id) {
   const next = buildSteps(cues).find((s) => s.cues[0].id === id)?.cues[1];
   return [{ id, type: 'cue', deleted: true }, ...(next?.joined ? [{ id: next.id, type: 'cue', patch: { joined: false } }] : [])];
+}
+
+/** Countdown times: 25 is seconds, 1:30 is minutes and seconds. Anything else typed is what it is for. */
+export const mmss = (s) => (s >= 3600 ? clock(s * 1000) : `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`);
+export function parseTimer(text) {
+  const m = /(\d+):(\d\d)(?::(\d\d))?|(\d+)\s*(m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)?(?![\w])/i.exec(text || ''); if (!m) return null;
+  const secs = m[1] != null ? (m[3] != null ? m[1] * 3600 + m[2] * 60 + Number(m[3]) : m[1] * 60 + Number(m[2])) : m[4] * (/^m/i.test(m[5] || '') ? 60 : 1);
+  const label = (text.slice(0, m.index) + ' ' + text.slice(m.index + m[0].length)).replace(/\s+/g, ' ').trim();
+  return secs > 0 && secs <= 6 * 3600 ? { secs, label: /^wait$/i.test(label) ? '' : label } : null;
+}
+
+/** What a run recorded, in time order. */
+export const runEntries = (run) => Object.keys(run).filter((k) => k.startsWith('t:') && run[k]).map((k) => ({ key: k, at: Number(k.slice(2)), ...run[k] })).sort((a, b) => a.at - b.at);
+export function pausedFor(log, endAt) { let sum = 0, since = null; for (const e of log) { if (e.event === 'break') since = e.at; if (e.event === 'resume' && since) { sum += e.at - since; since = null; } } return sum + (since ? endAt - since : 0); }
+/** Finished runs, oldest first, as rows of times. `diff` is the last run against the average of the others. */
+export function compareRuns(runs) {
+  const rows = new Map(), put = (key, label, kind, i, ms) => { if (!rows.has(key)) rows.set(key, { key, label, kind, cells: runs.map(() => null) }); const r = rows.get(key); r.label = label; r.cells[i] = (r.cells[i] || 0) + ms; };
+  runs.forEach((r, i) => { const log = runEntries(r), len = sceneLengths(log, r.endedAt); for (const e of log) if (e.kind === 'scene') put(e.id || e.label, e.label, 'scene', i, len.get(e.key)); });
+  const paused = runs.map((r) => pausedFor(runEntries(r), r.endedAt));
+  runs.forEach((r, i) => { put('=net', paused.some(Boolean) ? 'Show, without breaks' : 'Whole show', 'total', i, r.endedAt - r.startedAt - paused[i]); });
+  if (paused.some(Boolean)) runs.forEach((r, i) => { put('=breaks', 'Breaks', 'total', i, paused[i]); put('=all', 'Whole show', 'total', i, r.endedAt - r.startedAt); });
+  return { rows: [...rows.values()].map((r) => { const last = r.cells.at(-1), rest = r.cells.slice(0, -1).filter((x) => x != null); return { ...r, diff: last == null || !rest.length ? null : last - rest.reduce((a, b) => a + b, 0) / rest.length }; }) };
+}
+
+const alike = (a, b) => a === b || (a == null && b == null) || (a && b && typeof a === 'object' && typeof b === 'object' && Array.isArray(a) === Array.isArray(b) && [...new Set([...Object.keys(a), ...Object.keys(b)])].every((k) => alike(a[k], b[k])));
+/** The changes that take a show back to a backup. Reports and files are left as they are. */
+export function putBack(recs, backup) {
+  const skip = new Set(['run', 'file', 'folder']), then = new Map(backup.filter((r) => !skip.has(r.type)).map((r) => [r.id, r])), ops = [];
+  for (const r of then.values()) {
+    const now = recs.get(r.id), patch = {};
+    for (const k of new Set([...Object.keys(r.data), ...Object.keys(now?.data || {})])) if (!alike(now?.data[k], r.data[k])) patch[k] = r.data[k] ?? null;
+    if (!now || now.deleted || Object.keys(patch).length) ops.push({ id: r.id, type: r.type, patch, ...(now?.deleted ? { deleted: false } : {}) });
+  }
+  for (const r of recs.values()) if (!r.deleted && !skip.has(r.type) && !then.has(r.id)) ops.push({ id: r.id, type: r.type, patch: {}, deleted: true });
+  return ops;
 }
 
 /** How long each called scene ran, leaving out breaks. Entries are in time order. */

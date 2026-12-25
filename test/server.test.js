@@ -204,3 +204,19 @@ test('the last owner stays, and resets sign everyone out', async () => {
   assert.equal((await owner('DELETE', `/shows/s1/members/${id('ed')}`)).status, 200);
   assert.equal((await editor('GET', '/shows/s1/members')).status, 404);
 });
+
+test('shows are backed up before they change, for editors only', async () => {
+  const me = client(); await owner('POST', '/shows', { id: 'bk', title: 'Backed' });
+  const s = (since, seq, id, patch, type = 'cue') => owner('POST', '/shows/bk/sync', { clientId: 'BK', since, ops: [{ seq, id, type, patch }] });
+  await s(0, 1, 'q1', { number: '1' }); const list = async () => (await owner('GET', '/shows/bk/backups')).body.backups;
+  assert.equal((await list()).length, 0); // there was nothing to keep yet
+  await s(0, 2, 'q1', { number: '2' }); await s(0, 3, 'q1', { number: '3' }); await s(0, 4, 'secret', { name: 'Payroll' }, 'file');
+  let all = await list(); assert.equal(all.length, 1); assert.equal(all[0].cues, 1); // once per spell, not once per change
+  const got = (await owner('GET', '/shows/bk/backups/' + all[0].id)).body; assert.equal(got.records.find((r) => r.id === 'q1').data.number, '1');
+  assert.equal((await owner('POST', '/shows/bk/backups')).status, 200); all = await list(); assert.equal(all.length, 2); assert.ok(all[0].by);
+  assert.ok(!/Payroll/.test(JSON.stringify((await owner('GET', '/shows/bk/backups/' + all[0].id)).body)));
+  assert.equal((await owner('GET', '/shows/s1/backups/' + all[0].id)).status, 404); assert.ok((await stranger('GET', '/shows/bk/backups')).status >= 401); assert.ok((await me('GET', '/shows/bk/backups/' + all[0].id)).status >= 401);
+  const { token } = (await owner('POST', '/shows/bk/invites', { role: 'viewer' })).body; assert.ok(token);
+  for (let i = 0; i < 31; i++) await owner('POST', '/shows/bk/backups'); assert.equal((await list()).length, 30);
+  assert.equal((await owner('DELETE', '/shows/bk')).status, 200);
+});

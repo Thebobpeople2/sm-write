@@ -12,6 +12,8 @@ const STBY = /^(?:stby|standby|stand by)\b\.?\s*/i;
 export function readLabel(raw) {
   const t = raw.replace(/\s+/g, ' ').trim(), standby = STBY.test(t), rest = t.replace(STBY, '');
   if (!rest || rest.length > 90) return null;
+  const wait = !standby && /^(?:wait\s+|hold\s+)?(\d+)\s*(sec|min)(?:ond|ute)?s?\.?$/i.exec(rest);
+  if (wait) return { kind: 'timer', code: '', number: '', text: '', secs: wait[1] * (/min/i.test(wait[2]) ? 60 : 1) };
   const hit = LAYER.find(([, re]) => re.test(rest)) || (standby && /^\d/.test(rest) && ['Mics']);
   if (!hit) return null;
   const [code, re, coded] = hit, kind = standby ? 'standby' : 'cue';
@@ -41,7 +43,7 @@ export function readCues(pages) {
     for (const b of here) { const c = readLabel(b.t); if (c) cues.push({ ...c, page, x: b.x, y: b.y, w: b.w, h: b.h }); }
     if (here.some((b) => /^scene change\b/i.test(b.t))) turns.push({ page, rest: here.find((b) => /^(?:act \w+ )?intermission$/i.test(b.t)) });
   });
-  const first = cues[0]?.page, scenes = [];
+  const first = cues.find((c) => c.kind !== 'timer')?.page, scenes = [];
   if (first && turns.length) {
     scenes.push({ page: first });
     for (const t of turns) if (t.page > first && t.page < pages.length) {

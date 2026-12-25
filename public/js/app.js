@@ -1,3 +1,4 @@
+import { autoSave } from './backups.js';
 import { html, render, useState, useEffect, useStore, Field, Modal, ask, toast, pickFile } from './ui.js';
 import { api, openLocal, wipeLocal, localShows, showCards, refreshShowList, createShow, openShow, closeAll, unsyncedCount } from './store.js';
 import { Charts } from './charts.js';
@@ -90,6 +91,7 @@ function Loaded({ store, tab, chartId, user, signIn }) {
     addEventListener('online', f); addEventListener('focus', f);
     return () => { clearInterval(t); removeEventListener('online', f); removeEventListener('focus', f); };
   }, [store]);
+  useEffect(() => { const t = setTimeout(() => autoSave(store), 6000); return () => clearTimeout(t); }, [store]);
   useEffect(() => {
     const f = (e) => {
       if (!(e.ctrlKey || e.metaKey) || /^(INPUT|TEXTAREA)$/.test(e.target.tagName)) return;

@@ -415,6 +415,26 @@ export function createApp(db) {
      The client sends field-level patches in order; each is merged into its record, so two people
      changing different fields both keep their work. The reply is every record newer than `since`.
      last_seq makes a resend after a lost reply harmless. */
+  /* ----- automatic backups: the records of a show as they were. Names in the Files tab stay out, since some may be locked. ----- */
+  async function takeBackup(q, showId, by = null) {
+    const records = await q("select id, type, data from records where show_id=$1 and not deleted and type not in ('folder','file') order by id", [showId]);
+    if (!records.some((r) => r.type !== 'show' && r.type !== 'dept')) return; // nothing worth keeping yet
+    await q('insert into backups (id, show_id, made_by, cues, body) values ($1,$2,$3,$4,$5)', [newId(), showId, by, records.filter((r) => r.type === 'cue' && r.data.kind !== 'note').length, JSON.stringify(records)]);
+    await q('delete from backups where show_id=$1 and id not in (select id from backups where show_id=$1 order by at desc, id limit 30)', [showId]);
+  }
+  api.get('/shows/:id/backups', member('editor'), async (req, res) => {
+    res.json({ backups: await db.q('select id, at, made_by "by", cues from backups where show_id=$1 order by at desc, id', [req.params.id]) });
+  });
+  api.post('/shows/:id/backups', member('editor'), async (req, res) => {
+    await db.tx(async (q) => { await q('select 1 from shows where id=$1 for update', [req.params.id]); await takeBackup(q, req.params.id, req.user.name); });
+    res.json({ ok: true });
+  });
+  api.get('/shows/:id/backups/:bid', member('editor'), async (req, res) => {
+    const [b] = await db.q('select body from backups where show_id=$1 and id=$2', [req.params.id, req.params.bid]); need(b, 404, 'That backup is no longer kept.');
+    const records = JSON.parse(b.body), want = [...exampleFiles(records)];
+    res.json({ records, files: (await db.q('select id from files where show_id=$1 and id = any($2::text[])', [req.params.id, want])).map((f) => f.id) });
+  });
+
   api.post('/shows/:id/sync', member('viewer'), async (req, res) => {
     const { since = 0, clientId, ops = [] } = req.body || {}, showId = req.params.id;
     need(Number.isInteger(since) && ID.test(clientId || '') && Array.isArray(ops) && ops.length <= 500, 400, 'Bad sync request.');
@@ -433,6 +453,8 @@ export function createApp(db) {
       const last = (await q('select last_seq from sync_clients where show_id=$1 and client_id=$2', [showId, clientId]))[0]?.last_seq ?? -1;
       const fresh = await guardDrive(q, req, showId, ops.filter((o) => o.seq > last));
       if (fresh.length) {
+        // Before the first change after a quiet spell, keep how the show was.
+        if (!(await q("select 1 from backups where show_id=$1 and at > now() - interval '12 hours' limit 1", [showId])).length) await takeBackup(q, showId);
         rev++;
         for (const o of fresh) {
           await q(`insert into records (show_id,id,type,data,deleted,rev) values ($1,$2,$3,$4::text::jsonb,$5,$6)
