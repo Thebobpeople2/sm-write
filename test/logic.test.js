@@ -120,3 +120,15 @@ test('runs compare by scene, and a backup puts a show back', () => {
   const recs = new Map([['a', { id: 'a', type: 'cue', data: { y: 2, z: 1, m: { p: 1, q: 2 } } }], ['b', { id: 'b', type: 'cue', data: {}, deleted: true }], ['n', { id: 'n', type: 'cue', data: {} }], ['r', { id: 'r', type: 'run', data: {} }]]);
   assert.deepEqual(L.putBack(recs, [{ id: 'a', type: 'cue', data: { y: 1, m: { q: 2, p: 1 } } }, { id: 'b', type: 'cue', data: {} }]), [{ id: 'a', type: 'cue', patch: { y: 1, z: null } }, { id: 'b', type: 'cue', patch: {}, deleted: false }, { id: 'n', type: 'cue', patch: {}, deleted: true }]);
 });
+
+test('scene markers', () => {
+  const s = { id: 's', name: 'One', page: 1, endPage: 3 };
+  assert.deepEqual(L.markScene(s, false, { page: 2, y: 0.4 }), { page: 2, y: 0.4, before: null, endPage: 3 });
+  assert.deepEqual(L.markScene({ ...s, endPage: null, endY: 0.3 }, false, { page: 1, y: 0.4 }), { page: 1, y: 0.4, before: null, endPage: null, endY: null }, 'a start past the end clears the end');
+  assert.equal(L.markScene({ ...s, y: 0.5 }, true, { page: 1, y: 0.4 }), null);
+  assert.deepEqual(L.markScene({ ...s, y: 0.5 }, true, { page: 2, y: 0.1 }), { page: 1, endPage: 2, endY: 0.1 });
+  assert.deepEqual(L.sceneMarks([{ ...s, y: 0.5, endY: 0.2 }, { id: 't', name: 'Two', page: 4 }]).map((m) => [m.page, m.end]), [[1, false], [3, true]]);
+  const cues = [{ id: 'a', kind: 'cue', page: 1, y: 0.2, order: 1, type: 'cue' }, { id: 'b', kind: 'cue', page: 1, y: 0.6, order: 2, type: 'cue' }];
+  assert.deepEqual(L.buildSteps(cues, [{ ...s, y: 0.4, order: 1 }]).map((x) => x.cues[0].id), ['a', 's', 'b']);
+  assert.deepEqual(L.buildSteps(cues, [{ ...s, order: 1 }]).map((x) => x.cues[0].id), ['s', 'a', 'b']);
+});

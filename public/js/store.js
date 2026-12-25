@@ -56,7 +56,7 @@ export const localShows = () => all('shows');
 /** What the show list needs: each show with its title, image, theatre, director and dates. */
 export async function showCards() {
   const out = [];
-  for (const s of await localShows()) { const r = await get('records', [s.id, s.id]); out.push({ ...s, show: { ...r?.data, title: r?.data?.title || s.title } }); }
+  for (const s of await localShows()) { if (s.admin) continue; const r = await get('records', [s.id, s.id]); out.push({ ...s, show: { ...r?.data, title: r?.data?.title || s.title } }); }
   return out;
 }
 export async function unsyncedCount() {
@@ -86,11 +86,13 @@ export async function refreshShowList() {
   const { shows } = await api('GET', '/shows');
   const mine = new Map((await localShows()).map((s) => [s.id, s]));
   for (const [i, s] of shows.entries()) {
-    await put('shows', { cursor: 0, ...mine.get(s.id), id: s.id, title: s.title, role: s.role, pendingCreate: false, sort: i });
+    await put('shows', { cursor: 0, ...mine.get(s.id), id: s.id, title: s.title, role: s.role, pendingCreate: false, sort: i, admin: false });
     mine.delete(s.id);
   }
-  for (const s of mine.values()) if (!s.pendingCreate) await forgetShow(s.id);
+  for (const s of mine.values()) if (!s.pendingCreate && !s.admin) await forgetShow(s.id);
 }
+/** A site admin opening a show they aren't on. It is kept off their own show list. */
+export async function openAsAdmin({ id, title }) { if (!await get('shows', id)) await put('shows', { id, title, role: 'owner', cursor: 0, admin: true }); }
 
 export async function saveFile(showId, blob, type) {
   const id = uid();
@@ -227,7 +229,7 @@ class ShowStore {
   }
   /** Keep scripts and ground plans on this device so they open without a connection. */
   async fetchFiles() {
-    const ids = [...this.list('script').map((s) => s.fileId), this.show.planFile, this.show.poster].filter(Boolean);
+    const ids = [...this.list('script').map((s) => s.fileId), this.show.planFile, this.show.poster, ...this.list('chart').map((c) => c.plan?.file)].filter(Boolean);
     for (const id of ids) await getFile(this.id, id).catch(() => {});
   }
 }

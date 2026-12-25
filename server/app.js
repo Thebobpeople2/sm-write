@@ -81,8 +81,9 @@ export function createApp(db) {
     const m = /(?:^|;\s*)pc_session=([^;]+)/.exec(req.headers.cookie || '');
     if (m) {
       req.tokenHash = hashToken(m[1]);
-      [req.user] = await db.q(`select u.id, u.email, u.name, u.is_admin, u.profile from sessions s join users u on u.id=s.user_id
-        where s.token_hash=$1 and s.expires_at > now()`, [req.tokenHash]);
+      [req.user] = await db.q(`select u.id, u.email, u.name, u.is_admin, u.profile, (u.last_seen is null or u.last_seen < now() - interval '5 minutes') stale from sessions s join users u on u.id=s.user_id
+        where s.token_hash=$1 and s.expires_at > now() and not u.suspended`, [req.tokenHash]);
+      if (req.user?.stale) await db.q('update users set last_seen=now() where id=$1', [req.user.id]);
     }
     next();
   });
@@ -115,6 +116,8 @@ export function createApp(db) {
   const member = (min) => async (req, res, next) => {
     need(req.user, 401, 'Please sign in.');
     req.role = await roleOf(db.q, req.params.id, req.user.id);
+    // The site admin can do anything an owner can, on every show.
+    if (req.user.is_admin && (await db.q('select 1 from shows where id=$1', [req.params.id])).length) req.role = 'owner';
     need(req.role, 404, "This show doesn't exist, or you no longer have access.");
     need(ROLES.indexOf(req.role) >= ROLES.indexOf(min), 403, `Only ${min === 'owner' ? 'an owner' : 'editors and owners'} can do that.`);
     next();
@@ -143,6 +146,7 @@ export function createApp(db) {
     const ok = await checkPassword(String(req.body?.password || '').slice(0, 200), u ? u.password : await DUMMY);
     need(u && ok, 401, "That email and password don't match.");
     attempts.delete(key);
+    need(!u.suspended, 403, 'This account is suspended. Ask your site admin about it.');
     await startSession(req, res, u.id);
     res.json({ user: pub(u) });
   });
@@ -196,18 +200,31 @@ export function createApp(db) {
   });
   api.post('/users/:uid/reset-link', auth, async (req, res) => {
     need(req.user.is_admin, 403, 'Only the site admin can reset passwords.');
-    need((await db.q('select 1 from users where id=$1', [req.params.uid])).length, 404, 'No such person.');
+    const [u] = await db.q('select name from users where id=$1', [req.params.uid]); need(u, 404, 'No such person.');
+    await note(req, `Made a password reset link for ${u.name}`);
     const t = newToken();
     await db.q("insert into tokens (token_hash,kind,user_id,expires_at) values ($1,'reset',$2, now() + interval '2 days')", [hashToken(t), req.params.uid]);
     res.json({ token: t });
   });
 
   /* ----- profiles ----- */
+  // What someone is on each of these shows: the roles an owner gave them, or else their access.
+  const LEVEL = { owner: 'Owner', editor: 'Editor', viewer: 'View only' };
+  const rolesOn = async (showIds) => (await db.q(`select m.show_id, s.title, m.user_id, m.role, coalesce(array_agg(r.name order by r.name) filter (where r.name is not null), '{}') names
+    from members m join shows s on s.id=m.show_id left join member_roles mr on mr.show_id=m.show_id and mr.user_id=m.user_id left join show_roles r on r.id=mr.role_id
+    where m.show_id = any($1::text[]) group by m.show_id, s.title, m.user_id, m.role order by s.title`, [showIds]))
+    .map((r) => ({ showId: r.show_id, show: r.title, userId: r.user_id, given: r.names.length > 0, role: r.names.join(', ') || LEVEL[r.role] }));
+  const showsOf = async (uid) => (await db.q('select show_id from members where user_id=$1', [uid])).map((r) => r.show_id);
+  const labelFor = (all, uid) => { const mine = all.filter((r) => r.userId === uid), given = mine.filter((r) => r.given); return [...new Set((given.length ? given : mine).map((r) => r.role))].join(', '); };
+  const note = (req, what) => db.q('insert into admin_log (who, what) values ($1,$2)', [req.user.name, what]);
+  api.get('/me/roles', auth, async (req, res) => {
+    res.json({ roles: (await rolesOn(await showsOf(req.user.id))).filter((r) => r.userId === req.user.id).map(({ show, role }) => ({ show, role })) });
+  });
   const text = (v, max) => String(v ?? '').trim().slice(0, max);
   api.put('/me', auth, async (req, res) => {
     const b = req.body || {}, name = text(b.name, 80);
     need(name, 400, 'Enter your name.');
-    const profile = { ...req.user.profile, title: text(b.title, 80), pronouns: text(b.pronouns, 40), phone: text(b.phone, 40), bio: text(b.bio, 600), color: /^#[0-9a-f]{6}$/i.test(b.color || '') ? b.color : null };
+    const profile = { ...req.user.profile, pronouns: text(b.pronouns, 40), phone: text(b.phone, 40), bio: text(b.bio, 600), color: /^#[0-9a-f]{6}$/i.test(b.color || '') ? b.color : null };
     const [u] = await db.q('update users set name=$2, profile=$3::text::jsonb where id=$1 returning *', [req.user.id, name, JSON.stringify(profile)]);
     res.json({ user: pub(u) });
   });
@@ -235,12 +252,14 @@ export function createApp(db) {
   const TEAMMATES = 'select distinct b.user_id from members a join members b on b.show_id=a.show_id where a.user_id=$1';
   const knows = async (me, other) => me === other || (await db.q(`select 1 from users where id=$2 and id in (${TEAMMATES})`, [me, other])).length > 0;
   api.get('/users/:uid', auth, async (req, res) => {
-    need(await knows(req.user.id, req.params.uid), 404, 'No such person.');
-    const { isAdmin, ...u } = pub((await db.q('select * from users where id=$1', [req.params.uid]))[0]);
-    res.json({ user: u });
+    const uid = req.params.uid, known = await knows(req.user.id, uid);
+    need(known || req.user.is_admin, 404, 'No such person.');
+    const [row] = await db.q('select * from users where id=$1', [uid]); need(row, 404, 'No such person.');
+    const { isAdmin, ...u } = pub(row), roles = (await rolesOn(await showsOf(req.user.id))).filter((r) => r.userId === uid);
+    res.json({ user: { ...u, roles: roles.map(({ show, role }) => ({ show, role })), canMessage: known } });
   });
   api.get('/users/:uid/avatar', auth, async (req, res) => {
-    need(await knows(req.user.id, req.params.uid), 404, 'No such person.');
+    need(req.user.is_admin || await knows(req.user.id, req.params.uid), 404, 'No such person.');
     const [u] = await db.q('select avatar from users where id=$1', [req.params.uid]);
     need(u?.avatar, 404, 'No picture.');
     res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=604800' }).send(Buffer.from(u.avatar));
@@ -267,11 +286,12 @@ export function createApp(db) {
     const lasts = stats.length ? await db.q('select m.seq, m.body, m.deleted, m.user_id, m.created_at, u.name from messages m left join users u on u.id=m.user_id where m.seq = any($1::int[])', [stats.map((s) => s.last)]) : [];
     const others = stats.filter((s) => s.channel.startsWith('dm:')).map((s) => s.channel.split(':').slice(1).find((x) => x !== me));
     const known = new Map([...people, ...(others.length ? await db.q('select id, name, profile from users where id = any($1::text[])', [others]) : [])].map((p) => [p.id, p]));
+    const roles = await rolesOn(shows.map((s) => s.id)), withRole = (p) => ({ ...p, role: labelFor(roles, p.id) });
     const info = (channel) => { const s = stats.find((x) => x.channel === channel), m = s && lasts.find((x) => x.seq === s.last); return { unread: s?.unread || 0, last: m ? { seq: m.seq, body: m.deleted ? '' : m.body.slice(0, 120), name: m.name, mine: m.user_id === me, at: m.created_at } : null }; };
     res.json({
       channels: [...shows.map((s) => ({ id: 'show:' + s.id, title: s.title, ...info('show:' + s.id) })),
-        ...others.filter((o) => known.has(o)).map((o) => { const id = 'dm:' + [me, o].sort().join(':'); return { id, title: known.get(o).name, person: known.get(o), ...info(id) }; })],
-      people,
+        ...others.filter((o) => known.has(o)).map((o) => { const id = 'dm:' + [me, o].sort().join(':'); return { id, title: known.get(o).name, person: withRole(known.get(o)), ...info(id) }; })],
+      people: people.map(withRole),
     });
   });
   api.get('/chat/messages', auth, async (req, res) => {
@@ -279,7 +299,8 @@ export function createApp(db) {
     await openChannel(req.user.id, channel, false);
     const rows = await db.q(`select m.seq, m.id, m.user_id, m.deleted, case when m.deleted then '' else m.body end body, m.created_at, u.name, u.profile
       from messages m left join users u on u.id=m.user_id where m.channel=$1 and m.seq<$2 order by m.seq desc limit 60`, [channel, before]);
-    res.json({ messages: rows.reverse(), more: rows.length === 60 });
+    const roles = await rolesOn(channel.startsWith('show:') ? [channel.slice(5)] : await showsOf(req.user.id));
+    res.json({ messages: rows.reverse().map((m) => ({ ...m, role: labelFor(roles, m.user_id) })), more: rows.length === 60 });
   });
   api.post('/chat/messages', auth, async (req, res) => {
     const { id, channel } = req.body || {}, body = text(req.body?.body, 4000);
@@ -316,6 +337,7 @@ export function createApp(db) {
     res.json({ ok: true });
   });
   api.delete('/shows/:id', member('owner'), async (req, res) => {
+    if (req.user.is_admin) await note(req, `Deleted the show ${(await db.q('select title from shows where id=$1', [req.params.id]))[0].title}`);
     await db.tx(async (q) => {
       await q('delete from shows where id=$1', [req.params.id]);
       await q('delete from messages where channel=$1', ['show:' + req.params.id]);
@@ -328,7 +350,7 @@ export function createApp(db) {
   const example = async () => (await db.q('select s.id, s.title from site_example e join shows s on s.id=e.show_id'))[0];
   const EXAMPLE_TYPES = ['show', 'script', 'dept', 'cue', 'mark', 'scene', 'chart', 'piece', 'performer'];
   const exampleRecords = (id) => db.q('select id, type, data from records where show_id=$1 and not deleted and type = any($2::text[])', [id, EXAMPLE_TYPES]);
-  const exampleFiles = (recs) => new Set(recs.flatMap((r) => (r.type === 'script' ? [r.data.fileId] : r.type === 'show' ? [r.data.planFile, r.data.poster] : [])).filter(Boolean));
+  const exampleFiles = (recs) => new Set(recs.flatMap((r) => (r.type === 'script' ? [r.data.fileId] : r.type === 'show' ? [r.data.planFile, r.data.poster] : r.type === 'chart' ? [r.data.plan?.file] : [])).filter(Boolean));
   api.get('/example', auth, async (req, res) => { const e = await example(); res.json({ title: e?.title || null, id: req.user.is_admin ? e?.id : undefined }); });
   api.get('/example/records', auth, async (req, res) => {
     const e = await example(); need(e, 404, 'There is no example show.');
@@ -343,6 +365,70 @@ export function createApp(db) {
     if (req.body?.on) await db.q('insert into site_example (show_id) values ($1) on conflict (only_one) do update set show_id=excluded.show_id', [req.params.id]);
     else await db.q('delete from site_example where show_id=$1', [req.params.id]);
     res.json({ ok: true });
+  });
+
+  /* ----- site admin ----- */
+  const admin = (req, res, next) => { need(req.user, 401, 'Please sign in.'); need(req.user.is_admin, 403, 'Only a site admin can do that.'); next(); };
+  const person = async (q, uid) => { const [u] = await q('select * from users where id=$1', [uid]); need(u, 404, 'That account no longer exists.'); return u; };
+  const keepAnAdmin = async (q, uid) => { // locked, so two admins can't remove each other at once
+    const all = await q('select id from users where is_admin and not suspended order by id for update');
+    need(all.some((a) => a.id !== uid), 400, 'The site needs at least one admin.');
+  };
+  api.get('/notice', auth, async (req, res) => { res.json({ text: (await db.q("select value from site_settings where key='notice'"))[0]?.value || '' }); });
+  api.put('/admin/notice', admin, async (req, res) => {
+    const v = text(req.body?.text, 400); await db.q("insert into site_settings values ('notice',$1) on conflict (key) do update set value=excluded.value", [v]);
+    await note(req, v ? `Set the notice: ${v}` : 'Took down the notice'); res.json({ ok: true });
+  });
+  api.get('/admin', admin, async (req, res) => {
+    const [users, shows, members, log, [{ size }], [{ value: notice } = {}]] = [
+      await db.q('select id, name, email, profile, is_admin "isAdmin", suspended, created_at "joined", last_seen "seen" from users order by created_at'),
+      await db.q(`select s.id, s.title, s.created_at "made", (select count(*)::int from records r where r.show_id=s.id and r.type='cue' and not r.deleted) cues,
+        (select coalesce(sum(octet_length(f.bytes)),0)::float8 from files f where f.show_id=s.id) bytes from shows s order by s.created_at desc`),
+      await db.q('select show_id "showId", user_id "userId", role from members'),
+      await db.q('select seq, at, who, what from admin_log order by seq desc limit 100'),
+      await db.q('select pg_database_size(current_database())::float8 size'),
+      await db.q("select value from site_settings where key='notice'")];
+    res.json({ users, shows, members, log, size, notice: notice || '' });
+  });
+  api.put('/admin/users/:uid', admin, async (req, res) => {
+    const uid = req.params.uid, b = req.body || {};
+    await db.tx(async (q) => {
+      const u = await person(q, uid), name = 'name' in b ? text(b.name, 80) : u.name, email = 'email' in b ? text(b.email, 200).toLowerCase() : u.email;
+      const isAdmin = typeof b.isAdmin === 'boolean' ? b.isAdmin : u.is_admin, suspended = typeof b.suspended === 'boolean' ? b.suspended : u.suspended;
+      need(name, 400, 'Enter a name.'); need(/^\S+@\S+\.\S+$/.test(email), 400, 'Enter a valid email address.');
+      need(!(suspended && uid === req.user.id), 400, "You can't suspend yourself.");
+      need(!(await q('select 1 from users where email=$1 and id<>$2', [email, uid])).length, 409, 'Another account already uses that email.');
+      if (u.is_admin && (!isAdmin || suspended)) await keepAnAdmin(q, uid);
+      await q('update users set name=$2, email=$3, is_admin=$4, suspended=$5 where id=$1', [uid, name, email, isAdmin, suspended]);
+      if (suspended) await q('delete from sessions where user_id=$1', [uid]);
+      const did = [name !== u.name && `renamed to ${name}`, email !== u.email && 'changed the email', isAdmin !== u.is_admin && (isAdmin ? 'made a site admin' : 'no longer a site admin'), suspended !== u.suspended && (suspended ? 'suspended' : 'let back in')].filter(Boolean);
+      if (did.length) await q('insert into admin_log (who, what) values ($1,$2)', [req.user.name, `${u.name}: ${did.join(', ')}`]);
+    });
+    res.json({ ok: true });
+  });
+  api.post('/admin/users/:uid/sign-out', admin, async (req, res) => {
+    const u = await person(db.q, req.params.uid); await db.q('delete from sessions where user_id=$1 and token_hash<>$2', [u.id, req.tokenHash]);
+    await note(req, `Signed ${u.name} out everywhere`); res.json({ ok: true });
+  });
+  api.delete('/admin/users/:uid', admin, async (req, res) => {
+    const uid = req.params.uid; need(uid !== req.user.id, 400, "You can't delete your own account here.");
+    const kept = await db.tx(async (q) => {
+      const u = await person(q, uid); if (u.is_admin) await keepAnAdmin(q, uid);
+      // A show they alone owned passes to the admin, so the rest of its team keeps it.
+      const alone = await q(`select m.show_id from members m where m.user_id=$1 and m.role='owner' and not exists (select 1 from members o where o.show_id=m.show_id and o.role='owner' and o.user_id<>$1)`, [uid]);
+      for (const s of alone) await q("insert into members values ($1,$2,'owner') on conflict (show_id,user_id) do update set role='owner'", [s.show_id, req.user.id]);
+      await q('delete from users where id=$1', [uid]);
+      await q('insert into admin_log (who, what) values ($1,$2)', [req.user.name, `Deleted the account of ${u.name}`]);
+      return alone.length;
+    });
+    res.json({ kept });
+  });
+  api.put('/admin/shows/:id/people/:uid', admin, async (req, res) => { // add someone without an invite link
+    need(ROLES.includes(req.body?.role), 400, 'Unknown role.');
+    const u = await person(db.q, req.params.uid), [s] = await db.q('select title from shows where id=$1', [req.params.id]); need(s, 404, 'This show was deleted.');
+    if (await roleOf(db.q, req.params.id, u.id)) await changeMember(req.params.id, u.id, req.body.role);
+    else await db.q('insert into members values ($1,$2,$3)', [req.params.id, u.id, req.body.role]);
+    await note(req, `${u.name} is now ${LEVEL[req.body.role].toLowerCase()} on ${s.title}`); res.json({ ok: true });
   });
 
   api.get('/shows/:id/members', member('viewer'), async (req, res) => {

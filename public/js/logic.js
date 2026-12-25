@@ -43,7 +43,8 @@ export function cueLabel(cue, depts) {
   return cue.kind === 'standby' ? `Stby ${words}` : words;
 }
 
-export const HIGHLIGHTS = [['Yellow', '#ffe14d'], ['Green', '#8fe36b'], ['Blue', '#7fd0ff'], ['Pink', '#ff9ecb'], ['Orange', '#ffb866'], ['Purple', '#c9a6ff']];
+export const HIGHLIGHTS = [['Yellow', '#ffe14d'], ['Green', '#8fe36b'], ['Blue', '#7fd0ff'], ['Pink', '#ff9ecb'], ['Orange', '#ffb866'], ['Purple', '#c9a6ff'],
+  ['Red', '#ff8f86'], ['Coral', '#ffa98f'], ['Gold', '#ffcf3d'], ['Lime', '#c8f04b'], ['Mint', '#8ff0c4'], ['Teal', '#63d8cf'], ['Sky', '#b5e6ff'], ['Indigo', '#a3b1ff'], ['Magenta', '#f58bf0'], ['Rose', '#ffc7d6'], ['Tan', '#e0c49a'], ['Grey', '#cdd3d8']];
 export const TEXT_LINE = 1.25; // line height of added text, in font sizes
 
 /** Layers a person has hidden: layer ids, plus 'note' for Blocking and 'none' for old marks on no layer. Standbys, text and highlights follow their layer. */
@@ -94,11 +95,21 @@ export function buildSteps(cues, scenes = []) {
   const out = []; let at = 0;
   for (const s of scenes.slice().sort(byOrder)) {
     let i = s.before === 'end' ? calls.length : s.before ? calls.findIndex((x) => x.cues.some((c) => c.id === s.before)) : -1;
-    if (i < 0) { i = s.page ? calls.findIndex((x) => x.cues[0].page >= s.page) : at; if (i < 0) i = calls.length; }
+    if (i < 0) { i = s.page ? calls.findIndex(({ cues: [c] }) => c.page > s.page || (c.page === s.page && (s.y == null || c.y >= s.y))) : at; if (i < 0) i = calls.length; }
     while (at < i) out.push(calls[at++]);
-    out.push({ kind: 'scene', cues: [{ id: s.id, kind: 'scene', name: s.name, page: s.page || 0, y: 0, order: s.order, goto: s.page, to: s.endPage }] });
+    out.push({ kind: 'scene', cues: [{ id: s.id, kind: 'scene', name: s.name, page: s.page || 0, y: s.y || 0, order: s.order, goto: s.page, to: s.endPage }] });
   }
   return [...out, ...calls.slice(at)];
+}
+
+/** Where scenes start and end on the script, for those that were marked there. */
+export const sceneMarks = (scenes) => scenes.flatMap((s) => [s.page && s.y != null && { id: s.id, name: s.name, end: false, page: s.page, y: s.y }, s.page && s.endY != null && { id: s.id, name: s.name, end: true, page: s.endPage || s.page, y: s.endY }].filter(Boolean));
+/** The change that puts a scene's start or end at a place on the script, or null if the end would come before the start. */
+export function markScene(s, end, { page, y }) {
+  const last = s.endPage || s.page;
+  if (end) { const from = s.page || page; return page < from || (page === from && s.page && y <= (s.y ?? -1)) ? null : { page: from, endPage: page === from ? null : page, endY: y }; }
+  const keep = last > page || (last === page && s.endY > y);
+  return { page, y, before: null, endPage: last > page ? last : null, ...(keep ? {} : { endY: null }) };
 }
 
 /** Deleting the first cue of a joined call must not hand the rest of it to the call before. */

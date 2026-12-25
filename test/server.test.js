@@ -182,7 +182,7 @@ test('chat reaches teammates only, and profiles stay inside the team', async () 
   await owner('POST', '/chat/read', { channel: 'show:c1', seq: got[0].seq }); list = (await owner('GET', '/chat')).body.channels; assert.equal(ch('show:c1').unread, 0);
   assert.equal((await owner('DELETE', '/chat/messages/m1')).status, 404); assert.equal((await pal('DELETE', '/chat/messages/m1')).status, 200);
   assert.equal((await owner('GET', '/chat/messages?channel=show:c1')).body.messages[0].body, '');
-  const me = (await pal('PUT', '/me', { name: 'Pal P', title: 'ASM', color: 'red;' })).body.user; assert.equal(me.name, 'Pal P'); assert.equal(me.profile.title, 'ASM'); assert.equal(me.profile.color, null);
+  const me = (await pal('PUT', '/me', { name: 'Pal P', title: 'ASM', color: 'red;' })).body.user; assert.equal(me.name, 'Pal P'); assert.equal(me.profile.title, undefined); /* roles come from the show's owner */ assert.equal(me.profile.color, null);
   assert.equal((await pal('PUT', '/me/avatar', new Uint8Array([60, 115]))).status, 400);
   assert.equal((await pal('PUT', '/me/avatar', new Uint8Array([255, 216, 255, 1]))).status, 200);
   assert.equal((await owner('GET', `/users/${palId}/avatar`)).status, 200); assert.equal((await out('GET', `/users/${palId}`)).status, 404); assert.equal((await out('GET', `/users/${palId}/avatar`)).status, 404);
@@ -219,4 +219,36 @@ test('shows are backed up before they change, for editors only', async () => {
   const { token } = (await owner('POST', '/shows/bk/invites', { role: 'viewer' })).body; assert.ok(token);
   for (let i = 0; i < 31; i++) await owner('POST', '/shows/bk/backups'); assert.equal((await list()).length, 30);
   assert.equal((await owner('DELETE', '/shows/bk')).status, 200);
+});
+
+test('roles shown in chat and on profiles are the ones an owner gave', async () => {
+  await owner('POST', '/shows', { id: 'rl', title: 'Rolling' }); const mate = client(), id = (await mate('POST', `/invite/${(await owner('POST', '/shows/rl/invites', { role: 'viewer' })).body.token}`, acct('mate'))).body.user.id;
+  const mine = (await owner('GET', '/me')).body.user.id, dm = 'dm:' + [mine, id].sort().join(':'), seen = async () => (await owner('GET', '/chat')).body.people.find((p) => p.id === id).role;
+  assert.equal(await seen(), 'View only'); const rid = (await owner('POST', '/shows/rl/roles', { name: 'Fly Crew', access: 'viewer' })).body.id; await owner('PUT', `/shows/rl/members/${id}/roles`, { roles: [rid] }); assert.equal(await seen(), 'Fly Crew');
+  await mate('POST', '/chat/messages', { id: 'rl1', channel: 'show:rl', body: 'hi' }); await mate('POST', '/chat/messages', { id: 'rl2', channel: dm, body: 'hi' });
+  for (const ch of ['show:rl', dm]) assert.equal((await owner('GET', '/chat/messages?channel=' + ch)).body.messages[0].role, 'Fly Crew');
+  assert.deepEqual((await owner('GET', '/users/' + id)).body.user.roles, [{ show: 'Rolling', role: 'Fly Crew' }]); assert.deepEqual((await mate('GET', '/me/roles')).body.roles, [{ show: 'Rolling', role: 'Fly Crew' }]);
+  await owner('DELETE', '/shows/rl');
+});
+
+test('a site admin runs every show and account, and nobody else can', async () => {
+  const mk = async (n, role = 'viewer') => { const c = client(), r = await c('POST', `/invite/${(await owner('POST', '/shows/ad/invites', { role })).body.token}`, acct(n)); return [c, r.body.user.id]; };
+  await owner('POST', '/shows', { id: 'ad', title: 'Admin Show' }); const [ann, annId] = await mk('ann'), [ben, benId] = await mk('ben'), me = (await owner('GET', '/me')).body.user.id;
+  await ann('POST', '/shows', { id: 'hers', title: 'Hers' }); const got = async () => (await owner('GET', '/admin')).body;
+  for (const [m, u, b] of [['GET', '/admin'], ['PUT', '/admin/notice', { text: 'x' }], ['PUT', `/admin/users/${annId}`, { isAdmin: true }], ['DELETE', `/admin/users/${benId}`], ['POST', `/admin/users/${benId}/sign-out`], ['PUT', `/admin/shows/hers/people/${annId}`, { role: 'owner' }]]) { assert.equal((await ann(m, u, b)).status, 403, u); assert.equal((await client()(m, u, b)).status, 401, u); }
+  let d = await got(); assert.ok(d.users.some((u) => u.id === annId && u.seen)); assert.ok(d.shows.some((s) => s.id === 'hers')); assert.ok(d.size > 0); assert.ok(!/password|scrypt/.test(JSON.stringify(d.users)));
+  // A show the admin isn't on: open, change, manage people. Its chat stays with its team.
+  assert.ok(!(await owner('GET', '/shows')).body.shows.some((s) => s.id === 'hers')); const r = (await owner('POST', '/shows/hers/sync', { clientId: 'AD', since: 0, ops: [{ seq: 1, id: 'hers', type: 'show', patch: { title: 'Renamed' } }] })).body; assert.equal(r.role, 'owner'); assert.equal((await ann('GET', '/shows')).body.shows.find((s) => s.id === 'hers').title, 'Renamed');
+  assert.equal((await ben('GET', '/shows/hers/members')).status, 404); assert.equal((await owner('GET', '/chat/messages?channel=show:hers')).status, 404); assert.equal((await owner('GET', '/shows/nope/members')).status, 404);
+  assert.equal((await owner('PUT', `/admin/shows/hers/people/${benId}`, { role: 'editor' })).status, 200); assert.equal((await ben('GET', '/shows/hers/members')).status, 200); assert.equal((await owner('PUT', `/admin/shows/hers/people/${annId}`, { role: 'viewer' })).status, 400);
+  // Suspending signs someone out and keeps them out.
+  assert.equal((await owner('PUT', `/admin/users/${benId}`, { suspended: true })).status, 200); assert.equal((await ben('GET', '/shows')).status, 401); assert.equal((await ben('POST', '/login', acct('ben'))).status, 403);
+  await owner('PUT', `/admin/users/${benId}`, { suspended: false }); assert.equal((await ben('POST', '/login', acct('ben'))).status, 200);
+  assert.equal((await owner('PUT', `/admin/users/${benId}`, { email: 'ann@example.com' })).status, 409); assert.equal((await owner('PUT', `/admin/users/${benId}`, { name: 'Benny', email: 'BEN2@example.com' })).status, 200); assert.equal((await ben('GET', '/me')).body.user.email, 'ben2@example.com');
+  assert.equal((await owner('PUT', `/admin/users/${me}`, { isAdmin: false })).status, 400); assert.equal((await owner('PUT', `/admin/users/${me}`, { suspended: true })).status, 400); assert.equal((await owner('DELETE', `/admin/users/${me}`)).status, 400);
+  await owner('PUT', `/admin/users/${benId}`, { isAdmin: true }); assert.equal((await ben('GET', '/admin')).status, 200); await owner('PUT', `/admin/users/${benId}`, { isAdmin: false }); assert.equal((await ben('GET', '/admin')).status, 403);
+  // Deleting the only owner hands the show to the admin.
+  assert.equal((await owner('DELETE', `/admin/users/${annId}`)).body.kept, 1); assert.equal((await ann('GET', '/shows')).status, 401); assert.equal((await owner('GET', '/shows')).body.shows.find((s) => s.id === 'hers').role, 'owner');
+  await owner('PUT', '/admin/notice', { text: 'Tech on Friday' }); assert.equal((await ben('GET', '/notice')).body.text, 'Tech on Friday'); await owner('PUT', '/admin/notice', { text: '' });
+  assert.ok((await got()).log.some((l) => /Deleted the account of ann/.test(l.what))); await owner('DELETE', '/shows/hers'); await owner('DELETE', '/shows/ad');
 });

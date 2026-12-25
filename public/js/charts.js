@@ -1,7 +1,6 @@
-import { html, useState, useRef, useEffect, useStore, useKeys, Field, NumField, Modal, pickFile, toast } from './ui.js';
-import { Stage, useFileUrl, occupants } from './stage.js';
-import { saveFile } from './store.js';
-import { openPdf, drawPdfPage } from './doc.js';
+import { html, useState, useRef, useEffect, useStore, useKeys, Field, NumField, Modal, toast } from './ui.js';
+import { Stage, useFileUrl, occupants, planOf, chartBox } from './stage.js';
+import { ChartPdf } from './chartpdf.js';
 import { uid, byOrder, between, COLORS, describePos } from './logic.js';
 
 export function Charts({ store, chartId, setChartId }) {
@@ -12,7 +11,23 @@ export function Charts({ store, chartId, setChartId }) {
   const people = store.list('performer').slice().sort(byOrder), pieces = store.list('piece').slice().sort(byOrder);
   const [sel, setSel] = useState(new Set()), [drag, setDrag] = useState(null), [box, setBox] = useState(null);
   const [opt, setOpt] = useState({ snap: true, trails: true, names: true, flip: false }), [dialog, setDialog] = useState(null);
-  const svg = useRef(), planUrl = useFileUrl(store.id, show.planFile), listRef = useRef();
+  const plan = planOf(show, chart), svg = useRef(), planUrl = useFileUrl(store.id, plan?.file), listRef = useRef();
+  // Zoom: how far in, and which point is in the middle. Null shows everything.
+  const [view, setViewRaw] = useState(null), [pan, setPan] = useState(null), touches = useRef(new Map()), pinch = useRef(null), base = chartBox(show, chart, opt.flip), latest = useRef(); latest.current = { view, base };
+  function setView(v) { const [x, y, w, h] = latest.current.base, c = (n, a, b) => Math.min(b, Math.max(a, n)); setViewRaw(latest.current.view = !v || v.k <= 1.01 ? null : { k: Math.min(12, v.k), x: c(v.x, x, x + w), y: c(v.y, y, y + h) }); }
+  const mid = () => latest.current.view || { k: 1, x: base[0] + base[2] / 2, y: base[1] + base[3] / 2 };
+  const under = (cx, cy) => new DOMPoint(cx, cy).matrixTransform(svg.current.getScreenCTM().inverse());
+  function zoomBy(f, at) { const { base: [x, y, w, h], view: now } = latest.current, v = now || { k: 1, x: x + w / 2, y: y + h / 2 }, k = Math.min(12, Math.max(1, v.k * f)), p = at || v; setView({ k, x: p.x + (v.x - p.x) * v.k / k, y: p.y + (v.y - p.y) * v.k / k }); }
+  useEffect(() => { setView(null); }, [plan?.file, plan?.page, opt.flip]);
+  useEffect(() => {
+    const el = svg.current; if (!el) return;
+    const wheel = (e) => {
+      if (e.ctrlKey || e.metaKey) { e.preventDefault(); return zoomBy(Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) * 0.008), under(e.clientX, e.clientY)); }
+      const v = latest.current.view; if (!v) return;
+      e.preventDefault(); const s = el.getScreenCTM().a, d = e.deltaMode ? 20 : 1; setView({ ...v, x: v.x + (e.shiftKey ? e.deltaY : e.deltaX) * d / s, y: v.y + (e.shiftKey ? 0 : e.deltaY) * d / s });
+    };
+    el.addEventListener('wheel', wheel, { passive: false }); return () => el.removeEventListener('wheel', wheel);
+  }, [!!chart]);
   const grid = show.unit === 'm' ? 0.25 : 0.5;
   const snap = (v) => (opt.snap ? Math.round(v / grid) * grid : Math.round(v * 100) / 100);
   const active = [...sel].filter((k) => chart?.[k]);
@@ -23,7 +38,7 @@ export function Charts({ store, chartId, setChartId }) {
   const patch = (p) => store.mutate([{ id: chart.id, type: 'chart', patch: p }]);
   function addChart(copy) {
     const id = uid(), p = { name: `Chart ${charts.length + 1}`, order: between(chart?.order, charts[idx + 1]?.order) };
-    if (copy && chart) for (const k of Object.keys(chart)) if (/^[ps]:/.test(k) && chart[k]) p[k] = chart[k];
+    if (copy && chart) for (const k of Object.keys(chart)) if ((/^[ps]:/.test(k) || k === 'plan') && chart[k]) p[k] = chart[k];
     store.mutate([{ id, type: 'chart', patch: p }]); setChartId(id);
   }
   function reorder(d) {
@@ -56,6 +71,11 @@ export function Charts({ store, chartId, setChartId }) {
   };
   function down(e) {
     if (e.button) return;
+    if (e.pointerType === 'touch') {
+      touches.current.set(e.pointerId, e); svg.current.setPointerCapture(e.pointerId);
+      if (touches.current.size === 2) { const [a, b] = touches.current.values(); setDrag(null); setBox(null); setPan(null); pinch.current = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), v: mid(), at: under((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2) }; }
+      if (touches.current.size > 1) return;
+    }
     const key = e.target.closest('[data-key]')?.dataset.key, start = toStage(e);
     svg.current.focus({ preventScroll: true });
     let now = sel;
@@ -64,10 +84,19 @@ export function Charts({ store, chartId, setChartId }) {
       setSel(now);
       if (!edit || !now.has(key)) return;
       setDrag({ start, lead: key, keys: [...now].filter((k) => chart[k]), moved: null });
-    } else { if (!e.shiftKey) setSel(new Set()); setBox({ a: start, b: start, base: e.shiftKey ? sel : new Set() }); }
+    } else if (view && !e.shiftKey) { setSel(new Set()); setPan({ x: e.clientX, y: e.clientY, v: view }); } // zoomed in, dragging the background moves the page
+    else { if (!e.shiftKey) setSel(new Set()); setBox({ a: start, b: start, base: e.shiftKey ? sel : new Set() }); }
     svg.current.setPointerCapture(e.pointerId);
   }
   function move(e) {
+    if (touches.current.has(e.pointerId)) touches.current.set(e.pointerId, e);
+    if (pinch.current) {
+      if (touches.current.size < 2) return;
+      const [a, b] = touches.current.values(), { d, v, at } = pinch.current, k = Math.min(12, Math.max(1, v.k * Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / d)), r = svg.current.getBoundingClientRect(), s = Math.min(r.width / base[2], r.height / base[3]) * k;
+      // Keep the spot that was between the fingers between them.
+      return setView({ k, x: at.x - ((a.clientX + b.clientX) / 2 - r.left - r.width / 2) / s, y: at.y - ((a.clientY + b.clientY) / 2 - r.top - r.height / 2) / s });
+    }
+    if (pan) { const s = svg.current.getScreenCTM().a; return setView({ ...pan.v, x: pan.v.x - (e.clientX - pan.x) / s, y: pan.v.y - (e.clientY - pan.y) / s }); }
     if (!drag && !box) return;
     const p = toStage(e);
     if (box) return setBox({ ...box, b: p });
@@ -78,7 +107,10 @@ export function Charts({ store, chartId, setChartId }) {
     setDrag({ ...drag, moved: Object.fromEntries(drag.keys.filter((k) => chart[k]).map((k) => [k, shift(chart[k], dx, dy)])) });
   }
   const shift = (p, dx, dy) => ({ ...p, x: Math.round((p.x + dx) * 100) / 100, y: Math.round((p.y + dy) * 100) / 100 });
-  function up() {
+  function up(e) {
+    touches.current.delete(e.pointerId);
+    if (pinch.current) { if (!touches.current.size) pinch.current = null; return; }
+    setPan(null);
     if (drag?.moved) patch(drag.moved);
     if (box) {
       const [x0, x1] = [box.a.x, box.b.x].sort((a, b) => a - b), [y0, y1] = [box.a.y, box.b.y].sort((a, b) => a - b);
@@ -93,6 +125,9 @@ export function Charts({ store, chartId, setChartId }) {
     }
     if (e.key === '[' || e.key === 'PageUp') { e.preventDefault(); return go(-1); }
     if (e.key === ']' || e.key === 'PageDown') { e.preventDefault(); return go(1); }
+    if (e.key === '+' || e.key === '=') return zoomBy(1.3);
+    if (e.key === '-') return zoomBy(1 / 1.3);
+    if (e.key === '0') return setView(null);
     if (e.key === 'Escape') return setSel(new Set());
     if (!edit || !active.length) return;
     const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key], f = opt.flip ? -grid : grid;
@@ -128,13 +163,14 @@ export function Charts({ store, chartId, setChartId }) {
         <button aria-label="Next chart" title="Next chart ( ] )" disabled=${idx < 0 || idx >= charts.length - 1} onClick=${() => go(1)}>→</button>
         <strong class="grow">${chart ? `${idx + 1}. ${chart.name}` : ''}</strong>
         ${Toggle('trails', 'Moves', 'Show where each person came from')}${Toggle('names', 'Names', 'Show full names')}${edit && Toggle('snap', 'Snap', 'Snap to the grid while dragging')}${Toggle('flip', 'From stage', 'See it as the performers do, facing the audience')}
-        ${edit && html`<button onClick=${() => setDialog('stage')}>Stage setup</button>`}
+        ${edit && html`<button disabled=${!chart} onClick=${() => setDialog('pdf')}>${plan ? 'Change PDF' : 'Add PDF'}</button><button onClick=${() => setDialog('stage')}>Stage setup</button>`}
       </div>
       ${chart ? html`<div class="stage-box" onDragOver=${(e) => edit && e.preventDefault()} onDrop=${(e) => { e.preventDefault(); const k = e.dataTransfer.getData('text/pc-key'); if (k && edit) { const p = toStage(e); place(k, { x: snap(p.x), y: snap(p.y), ...(k[0] === 's' ? { r: chart[k]?.r || 0 } : {}) }); } }}>
-        <${Stage} store=${store} chart=${chart} prev=${opt.trails ? prev : null} planUrl=${planUrl} flip=${opt.flip} names=${opt.names} selected=${sel} focus=${focus} moved=${drag?.moved} svgRef=${svg}
-          tabindex="0" onPointerDown=${down} onPointerMove=${move} onPointerUp=${up} onPointerCancel=${() => { setDrag(null); setBox(null); }}>
+        <${Stage} store=${store} chart=${chart} prev=${opt.trails ? prev : null} planUrl=${planUrl} flip=${opt.flip} names=${opt.names} selected=${sel} focus=${focus} moved=${drag?.moved} svgRef=${svg} view=${view}
+          tabindex="0" onPointerDown=${down} onPointerMove=${move} onPointerUp=${up} onPointerCancel=${(e) => { touches.current.delete(e.pointerId); if (!touches.current.size) pinch.current = null; setDrag(null); setBox(null); setPan(null); }}>
           ${({ X, Y, unit }) => box && html`<rect class="marquee" stroke-width=${0.08 * unit} x=${Math.min(X(box.a.x), X(box.b.x))} y=${Math.min(Y(box.a.y), Y(box.b.y))} width=${Math.abs(box.a.x - box.b.x)} height=${Math.abs(box.a.y - box.b.y)} />`}
         <//></div>
+        <div class="zoomer" role="group" aria-label="Zoom"><button aria-label="Zoom out" title="Zoom out ( - )" disabled=${!view} onClick=${() => zoomBy(1 / 1.3)}>−</button><button aria-label="Show all of it" title="Show all of it ( 0 )" onClick=${() => setView(null)}>${Math.round((view?.k || 1) * 100)}%</button><button aria-label="Zoom in" title="Zoom in ( + ). Ctrl and scroll zooms too. Zoomed in, drag the background to move around, or Shift-drag to select." onClick=${() => zoomBy(1.3)}>+</button></div>
         ${edit && active.length > 1 && html`<div class="floating"><span>${active.length} selected</span><button onClick=${() => arrange('row')}>Line up across</button><button onClick=${() => arrange('column')}>Line up in depth</button><button disabled=${active.length < 3} onClick=${() => arrange('space')}>Space evenly</button><button onClick=${() => arrange('mirror')}>Mirror</button><button onClick=${() => clear(active)}>Take off stage</button></div>`}`
       : html`<div class="empty"><h2>No charts yet</h2><p>A chart is one picture of the stage: who stands where at one moment in the show.</p>${edit && html`<button class="primary" onClick=${() => addChart(false)}>Add the first chart</button>`}</div>`}
     </section>
@@ -151,7 +187,8 @@ export function Charts({ store, chartId, setChartId }) {
         <${Roster} title="Set and props" prefix="s:" items=${pieces} ...${{ chart, edit, place, setSel, sel }} onEdit=${(p) => setDialog({ piece: p })}
           add=${(name) => { const u = show.unit === 'm' ? 0.3 : 1; store.mutate([{ id: uid(), type: 'piece', patch: { name: name.trim(), w: 6 * u, d: 3 * u, shape: 'box', color: '#8b7355', order: (pieces.at(-1)?.order || 0) + 1 } }]); }} hint="Add a piece, such as Sofa" />`}
     </aside>
-    ${dialog === 'stage' && html`<${StageSetup} store=${store} onClose=${() => setDialog(null)} />`}
+    ${dialog === 'pdf' && html`<${ChartPdf} store=${store} chart=${chart} onClose=${() => setDialog(null)} />`}
+    ${dialog === 'stage' && html`<${StageSetup} store=${store} pickPlan=${() => setDialog('pdf')} onClose=${() => setDialog(null)} />`}
     ${dialog?.performer && html`<${EditPerformer} store=${store} id=${dialog.performer.id} onClose=${() => setDialog(null)} />`}
     ${dialog?.piece && html`<${EditPiece} store=${store} id=${dialog.piece.id} onClose=${() => setDialog(null)} />`}
   </div>`;
@@ -199,38 +236,26 @@ function EditPiece({ store, id, onClose }) {
     <footer><button class="danger-text" onClick=${() => { store.mutate([{ id, type: 'piece', deleted: true }]); toast(`${p.name} removed from every chart. Press Ctrl+Z to undo.`); onClose(); }}>Remove from show</button></footer><//>`;
 }
 
-function StageSetup({ store, onClose }) {
+function StageSetup({ store, onClose, pickPlan }) {
   useStore(store);
-  const s = store.show, save = (patch) => store.mutate([{ id: store.id, type: 'show', patch }]), [busy, setBusy] = useState(false);
+  const s = store.show, save = (patch) => store.mutate([{ id: store.id, type: 'show', patch }]);
   function units(unit) {
     if (unit === s.unit) return;
     // Convert everything, so a chart drawn in feet still matches the floor in metres.
     const f = unit === 'm' ? 0.3048 : 1 / 0.3048, c = (n) => Math.round(n * f * 100) / 100;
     const ops = [{ id: store.id, type: 'show', patch: { unit, width: c(s.width), depth: c(s.depth), wing: c(s.wing), ...(s.planFile ? { planW: c(s.planW), planX: c(s.planX), planY: c(s.planY) } : {}) } }];
     for (const p of store.list('piece')) ops.push({ id: p.id, type: 'piece', patch: { w: c(p.w), d: c(p.d) } });
-    for (const ch of store.list('chart')) ops.push({ id: ch.id, type: 'chart', patch: Object.fromEntries(Object.keys(ch).filter((k) => /^[ps]:/.test(k) && ch[k]).map((k) => [k, { ...ch[k], x: c(ch[k].x), y: c(ch[k].y) }])) });
+    for (const ch of store.list('chart')) ops.push({ id: ch.id, type: 'chart', patch: Object.fromEntries(Object.keys(ch).filter((k) => (/^[ps]:/.test(k) || k === 'plan') && ch[k]).map((k) => [k, { ...ch[k], x: c(ch[k].x), y: c(ch[k].y), ...(k === 'plan' ? { w: c(ch[k].w) } : {}) }])) });
     store.mutate(ops);
-  }
-  async function plan() {
-    const f = await pickFile('image/png,image/jpeg,image/webp,application/pdf'); if (!f) return;
-    setBusy(true);
-    try {
-      const canvas = document.createElement('canvas');
-      if (f.type === 'application/pdf') await drawPdfPage(await (await openPdf(f)).getPage(1), canvas, 2400);
-      else { const b = await createImageBitmap(f), k = Math.min(1, 2400 / b.width); canvas.width = b.width * k; canvas.height = b.height * k; const c = canvas.getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0, 0, canvas.width, canvas.height); c.drawImage(b, 0, 0, canvas.width, canvas.height); }
-      const blob = await new Promise((ok) => canvas.toBlob(ok, 'image/jpeg', 0.88));
-      save({ planFile: await saveFile(store.id, blob, 'image/jpeg'), planRatio: canvas.height / canvas.width, planW: s.width, planX: 0, planY: 0, planOpacity: 0.6 });
-    } catch (e) { toast(e.message || "That image couldn't be read."); }
-    setBusy(false);
   }
   return html`<${Modal} title="Stage setup" onClose=${onClose}>
     <label class="field"><span>Units</span><select value=${s.unit} onChange=${(e) => units(e.target.value)}><option value="ft">Feet</option><option value="m">Metres</option></select></label>
     <div class="row2"><${NumField} label="Playing width" min=${2} max=${400} value=${s.width} onSave=${(width) => save({ width })} /><${NumField} label="Playing depth" min=${2} max=${400} value=${s.depth} onSave=${(depth) => save({ depth })} /></div>
     <div class="row2"><${NumField} label="Wing space each side" min=${0} max=${200} value=${s.wing} onSave=${(wing) => save({ wing })} /><${NumField} label="Performer dot size (1 = normal)" min=${0.4} max=${3} value=${s.token} onSave=${(token) => save({ token })} /></div>
     <h3>Ground plan</h3>
-    ${s.planFile ? html`<p class="hint">Adjust the width until the plan lines up with the stage outline, then nudge it into place.</p>
+    ${s.planFile ? html`<label class="check"><input type="checkbox" checked=${!!s.planPage} onChange=${(e) => save({ planPage: e.target.checked })} />Show the whole page in place of the stage drawing</label><p class="hint">Adjust the width until the plan lines up with the stage outline, then nudge it into place.</p>
       <div class="row2"><${NumField} label="Image width" min=${1} value=${s.planW} onSave=${(planW) => save({ planW })} /><${NumField} label="Darkness, 0 to 1" min=${0} max=${1} value=${s.planOpacity} onSave=${(planOpacity) => save({ planOpacity })} /></div>
       <div class="row2"><${NumField} label="Shift toward SL" value=${s.planX} onSave=${(planX) => save({ planX })} /><${NumField} label="Shift upstage" value=${s.planY} onSave=${(planY) => save({ planY })} /></div>
-      <div class="row"><button onClick=${plan}>Replace</button><button class="danger-text" onClick=${() => save({ planFile: null })}>Remove</button></div>`
-    : html`<p class="hint">Put your designer's ground plan under the charts. Use a PDF, PNG or JPEG.</p><button disabled=${busy} onClick=${plan}>${busy ? 'Reading the plan…' : 'Choose a file'}</button>`}<//>`;
+      <div class="row"><button onClick=${pickPlan}>Replace</button><button class="danger-text" onClick=${() => save({ planFile: null })}>Remove</button></div>`
+    : html`<p class="hint">Put your designer's ground plan under the charts. Use a PDF, PNG or JPEG.</p><button onClick=${pickPlan}>Choose a file</button>`}<//>`;
 }

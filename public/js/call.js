@@ -1,6 +1,6 @@
 import { html, useState, useRef, useEffect, useMemo, useStore, useKeys, ask, toast, Modal, Field, download } from './ui.js';
 import { getClientId } from './store.js';
-import { Stage, useFileUrl } from './stage.js';
+import { Stage, useFileUrl, planOf } from './stage.js';
 import { Page, useDoc, usePageWidth, deptMap } from './script.js';
 import { cueColor, margins, pageTotal } from './overlay.js';
 import { run as print } from './print.js';
@@ -8,20 +8,23 @@ import { Scenes } from './scenes.js';
 import { Counts, CountdownBox } from './countdown.js';
 import { CompareRuns } from './compare.js';
 import { checkCues } from './checkcues.js';
-import { uid, pageRef, pageRange, byOrder, between, buildSteps, scriptOrder, sceneLengths, deleteCueOps, nextStep, cueLabel, clock, csv, runEntries, pausedFor } from './logic.js';
+import { uid, pageRef, pageRange, byOrder, between, buildSteps, scriptOrder, sceneLengths, deleteCueOps, nextStep, cueLabel, clock, csv, runEntries, pausedFor, sceneMarks } from './logic.js';
 
 const entries = runEntries;
 const stepLabel = (s, depts) => s.cues.map((c, i) => (i && c.kind === 'standby' ? cueLabel(c, depts).replace('Stby ', '') : cueLabel(c, depts))).join(', ');
 const day = (t) => `${new Date(t).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}, ${new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
 const time = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
 
+const pref = (k, d) => { try { return localStorage.getItem('pc-' + k) ?? d; } catch { return d; } }, setPref = (k, v) => { try { localStorage.setItem('pc-' + k, v); } catch { /* only a preference */ } };
 export function Call({ store, user }) {
   useStore(store);
   const [, tick] = useState(0), [showChart, setShowChart] = useState(() => !matchMedia('(max-width:760px)').matches), [report, setReport] = useState(null), [dim, setDim] = useState(true);
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 500); return () => clearInterval(t); }, []);
-  const depts = deptMap(store), { doc, script, error } = useDoc(store), cues = scriptOrder(store.list('cue')), scenes = store.list('scene').slice().sort(byOrder), steps = buildSteps(cues, scenes);
+  const depts = deptMap(store), cues = scriptOrder(store.list('cue')), scenes = store.list('scene').slice().sort(byOrder), steps = buildSteps(cues, scenes);
   const runs = store.list('run').slice().sort((a, b) => b.startedAt - a.startedAt), run = runs.find((r) => !r.endedAt);
-  const [showScript, setShowScript] = useState(true), [detail, setDetail] = useState(null), [ready, setReady] = useState(false), [early, setEarly] = useState(''), first = script?.firstPage || 1;
+  const [showScript, setShowRaw] = useState(() => pref('cues-only') !== '1'), setShowScript = (v) => { setShowRaw(v); setPref('cues-only', v ? '0' : '1'); };
+  const [turn, setTurnRaw] = useState(() => pref('scene-turn') !== '0'), setTurn = (v) => { setTurnRaw(v); setPref('scene-turn', v ? '1' : '0'); };
+  const [detail, setDetail] = useState(null), [ready, setReady] = useState(false), [early, setEarly] = useState(''), { doc, script, error } = useDoc(store, showScript || (!run && !ready)), first = script?.firstPage || 1;
   // Countdowns belong to the run, so everyone following sees them. Before the show they stay on this device.
   const [pre, setPreRaw] = useState(() => { try { return JSON.parse(localStorage.getItem('pc-counts-' + store.id)) || {}; } catch { return {}; } }), setPre = (v) => { setPreRaw(v); try { localStorage.setItem('pc-counts-' + store.id, JSON.stringify(v)); } catch { /* only for a reload */ } };
   const [counting, setCounting] = useState(false), [comparing, setComparing] = useState(false);
@@ -79,17 +82,21 @@ export function Call({ store, user }) {
   const doneIds = new Set(steps.slice(0, pos).flatMap((s) => [...s.cues, ...(s.timers || [])].map((c) => c.id)));
   // Show the next cue on the script. When a scene is next, stay with what is running until it starts.
   const sceneStep = run && steps.slice(0, pos).findLast((s) => s.kind === 'scene'), sceneNow = sceneStep?.cues[0], done = run && steps[pos - 1]?.cues[0];
-  const see = step && step.kind !== 'scene' ? step.cues[0] : done, target = !see ? { id: 'first', page: first, y: 0, top: true } : see.kind !== 'scene' ? see : see.goto && { id: see.id, page: see.goto, y: 0, top: true };
+  const opened = done?.kind === 'scene', settled = useRef(false);
+  // As a scene starts, turn to its page, or leave the script alone until the next call. Someone's choice, on this device.
+  const see = opened && turn && done.goto ? done : step && step.kind !== 'scene' ? step.cues[0] : done, target = opened && !turn && settled.current ? null : !see ? { id: 'first', page: first, y: 0, top: true } : see.kind !== 'scene' ? see : see.goto && { id: see.id, page: see.goto, y: see.y, top: true };
   useEffect(() => {
     const el = target && width && scroller.current?.querySelector(`[data-page="${target.page}"]`);
-    if (el) scroller.current.scrollTo({ top: el.offsetTop + target.y * el.offsetHeight - (target.top ? 12 : scroller.current.clientHeight * 0.4), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    if (el) settled.current = true;
+    if (el) scroller.current.scrollTo({ top: el.offsetTop + target.y * el.offsetHeight - (target.top ? (target.y ? 40 : 12) : scroller.current.clientHeight * 0.4), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   }, [target?.id, target?.y, target?.page, width, showScript]);
   const nowRef = useRef(); useEffect(() => { const l = nowRef.current, now = l?.children[Math.min(pos, steps.length - 1)]; if (now) l.scrollTop = now.offsetTop; }, [pos, run?.id]);
   const nextCue = steps.slice(pos).find((s) => s.kind !== 'scene')?.cues[0], upTo = nextCue ? cues.indexOf(nextCue) : cues.length;
   const chartCue = cues.slice(0, upTo).findLast((c) => c.chartId && store.get(c.chartId)), named = sceneNow && store.list('chart').slice().sort(byOrder).find((c) => c.scene && (c.scene === sceneNow.name || sceneNow.name.startsWith(c.scene + ' ')));
   const chart = named && (!chartCue || chartCue.page < sceneNow.goto) ? named : chartCue && store.get(chartCue.chartId);
-  const planUrl = useFileUrl(store.id, store.show.planFile);
+  const planUrl = useFileUrl(store.id, planOf(store.show, chart)?.file);
 
+  const lines = sceneMarks(scenes), turnBox = script && html`<label class="check"><input type="checkbox" checked=${turn} onChange=${(e) => { setTurn(e.target.checked); e.target.blur(); }} />Turn to a scene's page when it starts</label>`;
   const details = detail && steps.find((x) => x.cues.some((c) => c.id === detail)), popups = html`
     ${details && html`<${StepDetails} ...${{ store, step: details, depts, cues, scenes, hasScript: !!script, first }} onNext=${mine && steps[pos] !== details ? () => { jumpTo(steps.indexOf(details)); setDetail(null); } : null} onClose=${() => setDetail(null)} />`}
     ${counting && html`<${CountdownBox} onStart=${startCount} onClose=${() => setCounting(false)} />`}${comparing && html`<${CompareRuns} runs=${runs.filter((r) => r.endedAt)} title=${store.show.title} onOpen=${(id) => { setComparing(false); setReport(id); }} onClose=${() => setComparing(false)} />`}
@@ -99,7 +106,7 @@ export function Call({ store, user }) {
     const problems = checkCues(cues, depts).filter((x) => !x.ignored).length;
     return html`<div class="call-idle"><section><h2>Call the show</h2>
       <p>${steps.length ? `${steps.length} calls, with cues and scenes together in script order. Nothing starts until you press START on the next screen.` : 'Place cues on the script, or add scenes below. You can call with either or both.'}</p>
-      ${store.canEdit ? html`<button class="primary big" disabled=${!steps.length} onClick=${() => { setReady(true); scrollTo(0, 0); }}>Start show</button>` : html`<p class="hint">When someone starts calling, you can follow along here.</p>`}</section>
+      ${store.canEdit ? html`<div class="row starts"><button class="primary big" disabled=${!steps.length} onClick=${() => { setShowScript(true); setReady(true); scrollTo(0, 0); }}>Start show</button><button class="big" disabled=${!steps.length} onClick=${() => { setShowScript(false); setReady(true); scrollTo(0, 0); }}>Start with cues only</button></div><p class="hint">Cues only leaves out the script, which suits a phone. Timers, notes and the report work the same.</p>${turnBox}` : html`<p class="hint">When someone starts calling, you can follow along here.</p>`}</section>
       ${problems > 0 && html`<p class="to-check">${problems} ${problems === 1 ? 'thing' : 'things'} to check in the cues. <a href=${`#/show/${store.id}/script`} onClick=${() => { try { sessionStorage.setItem('pc-side', 'check'); } catch { /* opens on the cue list */ } }}>Look at ${problems === 1 ? 'it' : 'them'}</a></p>`}
       ${steps.length > 0 && html`<section><h3>Calls</h3>${store.canEdit && html`<p class="hint">To call cues together, hold Shift and click them on the Script page. The arrows set where a scene begins.</p>`}<${StepList} steps=${steps} depts=${depts} first=${first} store=${store.canEdit && store} onOpen=${setDetail} /></section>`}
       <${Scenes} store=${store} scenes=${scenes} script=${script} count=${doc?.count} />
@@ -107,11 +114,11 @@ export function Call({ store, user }) {
   }
   const now = Date.now(), last = run && steps[pos - 1], changed = new Map(log.filter((e) => e.kind === 'scene').map((e) => [e.id, e.at]));
   return html`<div class=${'call' + (dim ? ' dim' : '') + (showScript ? '' : ' no-script')}>
-    <section class="call-script">${doc ? html`<div class="pages" ref=${scroller}>${width > 0 && doc.ratios.map((_, i) => html`<${Page} key=${script.fileId + i} doc=${doc} n=${i + 1} width=${width} mg=${margins(store.show)} depts=${depts} cues=${cues.filter((c) => c.page === i + 1)} marks=${store.list('mark').filter((m) => m.page === i + 1)} activeIds=${activeIds} doneIds=${doneIds} />`)}</div>`
+    <section class="call-script">${doc ? html`<div class="pages" ref=${scroller}>${width > 0 && doc.ratios.map((_, i) => html`<${Page} key=${script.fileId + i} doc=${doc} n=${i + 1} width=${width} mg=${margins(store.show)} depts=${depts} cues=${cues.filter((c) => c.page === i + 1)} marks=${store.list('mark').filter((m) => m.page === i + 1)} activeIds=${activeIds} doneIds=${doneIds} scenes=${lines.filter((m) => m.page === i + 1)} />`)}</div>`
     : html`<div class="empty"><p>${error || (script ? 'Opening the script…' : 'No script in this show. Call from the list.')}</p></div>`}</section>
     <aside class="caller">
       <div class="clocks"><div><span>Show</span><b>${clock(run ? now - run.startedAt : 0)}</b></div><div><span>${!run ? 'Act' : run.breakAt ? 'Break' : run.actAt ? 'This act' : 'Act'}</span><b class=${run?.breakAt ? 'brk' : ''}>${clock(run ? now - (run.breakAt || run.actAt || run.startedAt) : 0)}</b></div><div><span>Time</span><b>${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</b></div></div>
-      ${run && !mine && html`<div class="follow"><span>Following ${run.by}</span>${store.canEdit && html`<button onClick=${takeOver}>Take over</button>`}</div>`}
+      ${run && !mine && html`<div class="follow"><span>Following ${run.by}</span>${script && html`<button onClick=${() => setShowScript(!showScript)}>${showScript ? 'Cues only' : 'Show script'}</button>`}${store.canEdit && html`<button onClick=${takeOver}>Take over</button>`}</div>`}
       ${sceneNow && html`<div class="last scene-now">Scene: ${sceneNow.name}${sceneNow.goto ? ` (${pageRange(sceneNow.goto, sceneNow.to, first)})` : ''}, since ${time(changed.get(sceneNow.id) || run.startedAt)}, ${clock(sceneLengths(log, now).get(log.findLast((e) => e.kind === 'scene')?.key) || 0)}</div>`}
       ${(!sceneNow || last.kind !== 'scene') && html`<div class="last">${!run ? 'Nothing is running yet' : last ? `Last: ${stepLabel(last, depts)}` : 'Nothing called yet'}</div>`}
       <${Counts} list=${counts} now=${now} onStop=${(!run || mine) && stopCount} />
@@ -121,7 +128,7 @@ export function Call({ store, user }) {
       <${StepList} class="upcoming" listRef=${nowRef} steps=${steps} depts=${depts} pos=${pos} times=${changed} first=${first} onOpen=${setDetail} />
       ${(!run || store.canEdit || run.notes) && html`<${Notes} key=${run?.id || 'early'} value=${run ? run.notes : early} disabled=${!store.canEdit} onSave=${(notes) => (run ? save({ notes }) : setEarly(notes))} />`}
       ${chart && showChart && html`<div class="mini"><${Stage} store=${store} chart=${chart} planUrl=${planUrl} /><span>${store.list('chart').slice().sort(byOrder).findIndex((c) => c.id === chart.id) + 1}. ${chart.name}</span></div>`}
-      <div class="call-foot">${!run && html`<button onClick=${() => setReady(false)}>Go back</button>`}${mine && html`<button onClick=${toggleBreak}>${run?.breakAt ? 'Resume show' : 'Start break'}</button>`}${(mine || !run) && html`<button onClick=${() => setCounting(true)}>Countdown</button>`}${chart && html`<button onClick=${() => setShowChart(!showChart)}>${showChart ? 'Hide chart' : 'Show chart'}</button>`}${doc && html`<button onClick=${() => setDim(!dim)}>${dim ? 'White pages' : 'Dark pages'}</button><button class="phone-only" onClick=${() => setShowScript(!showScript)}>${showScript ? 'Hide script' : 'Show script'}</button>`}${mine && html`<button class="danger-text" onClick=${end}>End run</button>`}</div>
+      <div class="call-foot">${!run && html`<button onClick=${() => setReady(false)}>Go back</button>`}${mine && html`<button onClick=${toggleBreak}>${run?.breakAt ? 'Resume show' : 'Start break'}</button>`}${(mine || !run) && html`<button onClick=${() => setCounting(true)}>Countdown</button>`}${chart && html`<button onClick=${() => setShowChart(!showChart)}>${showChart ? 'Hide chart' : 'Show chart'}</button>`}${showScript && doc && html`<button onClick=${() => setDim(!dim)}>${dim ? 'White pages' : 'Dark pages'}</button>`}${script && (!run || mine) && html`<button onClick=${() => setShowScript(!showScript)}>${showScript ? 'Cues only' : 'Show script'}</button>`}${mine && html`<button class="danger-text" onClick=${end}>End run</button>`}</div>${showScript && html`<div class="turn">${turnBox}</div>`}
     </aside>${popups}</div>`;
 }
 

@@ -8,6 +8,7 @@ import { Team, ROLE, restore, copyExample } from './team.js';
 import { Drive, PublicFiles } from './drive.js';
 import { ShowSettings, Poster, runDates } from './settings.js';
 import { Avatar, ProfilePage, applyColor } from './profile.js';
+import { AdminPage } from './admin.js';
 import { ChatLink, ChatPage, resetChat } from './chat.js';
 import { PrintDialog } from './print.js';
 import { sampleOps } from './sample.js';
@@ -41,10 +42,11 @@ function Account({ mode, onDone, token, invite, onSwitch }) {
 }
 
 const Me = ({ user }) => html`<a class="me" href="#/me" aria-label="Your profile"><${Avatar} person=${user} size=${30} /></a>`;
-const TopBar = ({ user }) => html`<header class="bar"><a class="home-link" href="#/"><img src="/icon.svg" alt="" width="26" height="26" /><b>Prompt Corner</b></a><span class="grow"></span><${ChatLink} /><${Me} user=${user} /></header>`;
+const TopBar = ({ user }) => html`<header class="bar"><a class="home-link" href="#/"><img src="/icon.svg" alt="" width="26" height="26" /><b>SM Write</b></a><span class="grow"></span>${user.isAdmin && html`<a class="chat-link" href="#/admin">Admin</a>`}<${ChatLink} /><${Me} user=${user} /></header>`;
 
-function Home({ user, signedOut, signIn }) {
-  const [shows, setShows] = useState(null), [offline, setOffline] = useState(false), [making, setMaking] = useState(false), [title, setTitle] = useState(''), [example, setExample] = useState(null), [copying, setCopying] = useState(false);
+function Home({ user, signedOut, signIn, onOut }) {
+  const [shows, setShows] = useState(null), [offline, setOffline] = useState(false), [making, setMaking] = useState(false), [title, setTitle] = useState(''), [example, setExample] = useState(null), [copying, setCopying] = useState(false), [notice, setNotice] = useState('');
+  useEffect(() => { if (!signedOut) api('GET', '/notice').then((r) => setNotice(r.text)).catch(() => {}); }, [signedOut]);
   useEffect(() => { if (!signedOut) api('GET', '/example').then((r) => setExample(r.title)).catch(() => {}); }, [signedOut]);
   const load = async () => setShows((await showCards()).sort((a, b) => (a.sort ?? -1) - (b.sort ?? -1)));
   useEffect(() => {
@@ -56,7 +58,7 @@ function Home({ user, signedOut, signIn }) {
         // Bring every show up to date on this device, so any of them opens without a connection.
         for (const s of await localShows()) { if (!live) return; await (await openShow(s.id))?.sync(); }
         if (live) await load();
-      } catch (e) { if (live) { if (e.status === 401) signIn(); else setOffline(true); } }
+      } catch (e) { if (live) { if (e.status === 401) onOut(); else setOffline(true); } }
     })();
     return () => { live = false; };
   }, [signedOut]);
@@ -67,6 +69,7 @@ function Home({ user, signedOut, signIn }) {
   async function bring() { const f = await pickFile('.promptcorner,application/json'); if (!f) return; try { const s = await restore(f); s.sync(); go(`/show/${s.id}/script`); } catch (e) { toast(e.message); } }
   return html`<div class="home"><${TopBar} user=${user} />
     ${signedOut && html`<div class="banner">You've been signed out. Your work is still on this device. <button onClick=${signIn}>Sign in to sync</button></div>`}
+    ${notice && html`<div class="banner" role="status">${notice}</div>`}
     <main><div class="home-head"><h1>Shows</h1><button onClick=${bring}>Restore a backup</button><button class="primary" onClick=${() => setMaking(true)}>New show</button></div>
     ${offline && html`<p class="hint">You're offline. These shows are stored on this device and will sync when you reconnect.</p>`}
     ${shows && (shows.length ? html`<ul class="shows">${shows.map((s) => html`<li key=${s.id}><a href=${`#/show/${s.id}/script`}><${Poster} showId=${s.id} show=${s.show} /><div class="info"><b>${s.show.title}</b>${s.show.theatre && html`<span>${s.show.theatre}</span>`}${s.show.director && html`<span>Directed by ${s.show.director}</span>`}${runDates(s.show) && html`<span>${runDates(s.show)}</span>`}</div></a><footer><small>${ROLE[s.role]}</small><a class="settings-link" href=${`#/show/${s.id}/settings`} aria-label=${`Settings for ${s.show.title}`}>Settings</a></footer></li>`)}</ul>` : html`<div class="empty"><h2>Start your first show</h2><p>Or open the example, with cues and charts already in place.</p><div class="row"><button class="primary" onClick=${() => setMaking(true)}>New show</button>${example && html`<button disabled=${copying} onClick=${openExample}>${copying ? 'Copying…' : `Open ${example}`}</button>`}<button onClick=${sample}>Open the example</button></div></div>`)}
@@ -160,9 +163,10 @@ function App() {
   if (st.phase === 'offline') return html`<main class="door"><div><h1>Can't connect</h1><p>${st.message}</p><p class="hint">Sign in once on this device while online. After that, your shows open without a connection.</p><button class="primary" onClick=${boot}>Try again</button></div></main>`;
   if (st.phase === 'nostorage') return html`<main class="door"><div><h1>This browser is blocking storage</h1><p>Prompt Corner keeps your shows on this device so they work offline. Leave private browsing or allow site data, then reload.</p></div></main>`;
   if (route[0] === 'me') return html`<div class="home"><${TopBar} user=${st.user} /><${ProfilePage} user=${st.user} onUser=${onUser} signOut=${signOut} /></div>`;
+  if (route[0] === 'admin' && st.user.isAdmin) return html`<div class="home"><${TopBar} user=${st.user} /><${AdminPage} user=${st.user} go=${go} /></div>`;
   if (route[0] === 'chat') return html`<div class="show"><${TopBar} user=${st.user} /><${ChatPage} me=${st.user} channel=${route[1] ? decodeURIComponent(route[1]) : null} /></div>`;
   if (route[0] === 'show' && route[1]) return html`<${ShowPage} key=${route[1]} id=${route[1]} tab=${route[2] || 'script'} user=${st.user} signIn=${signIn} />`;
-  return html`<${Home} user=${st.user} signedOut=${st.signedOut} signIn=${signIn} />`;
+  return html`<${Home} user=${st.user} signedOut=${st.signedOut} signIn=${signIn} onOut=${() => setSt((s) => ({ ...s, signedOut: true }))} />`;
 }
 // The cast page needs no account, no local database and no offline copy of the app.
 const isPublic = () => location.hash.startsWith('#/files/');

@@ -38,6 +38,11 @@ create table if not exists tokens (
 alter table shows add column if not exists share_token text unique;
 alter table users add column if not exists profile jsonb not null default '{}'::jsonb;
 alter table users add column if not exists avatar bytea;
+alter table users add column if not exists suspended boolean not null default false;
+alter table users add column if not exists last_seen timestamptz;
+create table if not exists site_settings (key text primary key, value text not null);
+create table if not exists admin_log (
+  seq serial primary key, at timestamptz not null default now(), who text not null, what text not null);
 create table if not exists messages (
   seq serial primary key, id text not null unique, channel text not null,
   user_id text references users(id) on delete set null,

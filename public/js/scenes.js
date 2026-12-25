@@ -9,7 +9,7 @@ export function Scenes({ store, scenes, script, count, pageNow, onGo }) {
   // People type the script's own page numbers. They are kept as PDF pages, like everything else.
   const page = (v) => { const n = Math.round(Number(v)); return v === '' || !Number.isFinite(n) ? null : Math.min(count || Infinity, Math.max(1, n + first - 1)); }, shown = (p) => (p ? p - first + 1 : '');
   const range = (a, b) => (a && b && b < a ? [b, a] : [a || b, a && b !== a ? b : null]);
-  const setRange = (s, a, b) => { const [page, endPage] = range(a, b); save(s.id, { page, endPage, before: null }); };
+  const setRange = (s, a, b) => { const [page, endPage] = range(a, b); save(s.id, { page, endPage, before: null, ...(page !== s.page ? { y: null } : {}), ...((endPage || page) !== (s.endPage || s.page) ? { endY: null } : {}) }); };
   function add(list) { const base = scenes.at(-1)?.order || 0; store.mutate(list.map((x, i) => ({ id: uid(), type: 'scene', patch: { ...x, order: base + i + 1 } }))); }
   function submit(e) { e.preventDefault(); if (!f.name.trim()) return; const [p, q] = range(page(f.from), page(f.to)); add([{ name: f.name.trim(), page: p, endPage: q }]); setF(blank); nameBox.current.focus(); }
   const move = (i, d) => { const a = scenes[i + d], b = scenes[i + 2 * d]; save(scenes[i].id, { order: d < 0 ? between(b?.order, a.order) : between(a.order, b?.order) }); };

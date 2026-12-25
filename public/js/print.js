@@ -1,12 +1,12 @@
 import { html, render, useState, useEffect, Modal, toast } from './ui.js';
 import { getFile } from './store.js';
 import { loadScript } from './doc.js';
-import { Stage } from './stage.js';
+import { planOf, Stage } from './stage.js';
 import { theScript, deptMap } from './script.js';
 import { downloadScript, downloadMarked } from './scriptpdf.js';
 import { Overlay, settle, margins, pageTotal } from './overlay.js';
 import { Layers, useLayers } from './layers.js';
-import { byOrder, scriptOrder, pageRef, cueLabel, isVisible } from './logic.js';
+import { byOrder, scriptOrder, pageRef, cueLabel, isVisible, sceneMarks } from './logic.js';
 
 const root = () => document.getElementById('print');
 export async function run(content, landscape, urls = []) {
@@ -29,8 +29,9 @@ export function PrintDialog({ store, onClose }) {
 
   const printCharts = () => go(async () => {
     setBusy('Preparing charts…');
-    const url = store.show.planFile ? URL.createObjectURL(await getFile(store.id, store.show.planFile)) : null;
-    await run(html`${charts.map((c, i) => html`<section class="sheet chart-sheet"><header><b>${i + 1}. ${c.name}</b><span>${c.scene || ''}</span><em>${title}</em></header><${Stage} store=${store} chart=${c} prev=${charts[i - 1]} planUrl=${url} names=${true} />${c.notes && html`<p>${c.notes}</p>`}</section>`)}`, true, url ? [url] : []);
+    const urls = new Map(), file = (c) => planOf(store.show, c)?.file;
+    for (const f of new Set(charts.map(file).filter(Boolean))) urls.set(f, URL.createObjectURL(await getFile(store.id, f)));
+    await run(html`${charts.map((c, i) => html`<section class="sheet chart-sheet"><header><b>${i + 1}. ${c.name}</b><span>${c.scene || ''}</span><em>${title}</em></header><${Stage} store=${store} chart=${c} prev=${charts[i - 1]} planUrl=${urls.get(file(c))} names=${true} />${c.notes && html`<p>${c.notes}</p>`}</section>`)}`, true, [...urls.values()]);
   });
   const printCues = () => go(async () => {
     const rows = cues.filter((c) => (dept ? c.dept === dept && c.kind !== 'note' : isVisible(c, hidden)));
@@ -45,7 +46,7 @@ export function PrintDialog({ store, onClose }) {
       const W = 1000, h = W * doc.ratios[n - 1];
       const placed = settle(cues.filter((q) => q.page === n && isVisible(q, hidden)), depts, mg, doc.ratios[n - 1]), marks = store.list('mark').filter((m) => m.page === n && isVisible(m, hidden)).sort(byOrder);
       pages.push(html`<section class="sheet book-sheet"><div class="book-page" style=${{ aspectRatio: `${total} / ${doc.ratios[n - 1]}` }}><img src=${u} style=${{ left: 100 * mg.l / total + '%', width: 100 / total + '%' }} />
-        <${Overlay} ...${{ placed, marks, depts, W, h, mg }} /></div></section>`);
+        <${Overlay} ...${{ placed, marks, depts, W, h, mg, scenes: sceneMarks(store.list('scene')).filter((m) => m.page === n) }} /></div></section>`);
     }
     await run(html`${pages}`, false, urls);
   });

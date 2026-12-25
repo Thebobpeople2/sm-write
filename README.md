@@ -4,14 +4,16 @@ Stage charts, a prompt script and show calling for a stage management team. It r
 
 - **Script**: import a PDF or paste text, then mark cues, standbys and blocking with a box or an end mark. The cue text and its marker move separately. Add text at any size, colour or resize just part of it, highlight in six colours, and widen the page margins if you need room.
 - **Layers**: click a layer to add a cue on it. Standbys, text and highlights belong to the layer they were made on, and hide and print with it.
-- **Charts**: place cast and set pieces on a scaled stage over your ground plan. See moves between charts and any performer's track.
-- **Call**: standby and GO with the space bar, show and act clocks, and break timing. Cues and scenes are in one list, in script order; cues marked on the same words are called together, and so are cues you group on the script page by holding Shift and clicking them. Each show ends with a performance report to print or download: your notes, and the time of day every scene and cue was called. Teammates can follow live.
+- **Scene markers**: mark the line where a scene starts and ends. The start sets where the scene comes up while calling.
+- **Charts**: place cast and set pieces on a scaled stage over your ground plan. See moves between charts and any performer's track. Or put people on your own PDF page, upright or sideways, for one chart or all of them, and zoom in.
+- **Call**: standby and GO with the space bar, show and act clocks, and break timing. Cues and scenes are in one list, in script order; cues marked on the same words are called together, and so are cues you group on the script page by holding Shift and clicking them. Each show ends with a performance report to print or download: your notes, and the time of day every scene and cue was called. Teammates can follow live. Choose whether the script turns to each new scene. Cues only leaves the script out, which suits a phone, and still records the run.
 - **Countdowns**: put one on the script and it starts with the GO above it, or start one by hand while calling.
 - **Check**: finds missing standbys, numbers that don't match their standby, repeats and numbers out of order. Ignore any you meant.
 - **Compare runs**: scene and show lengths side by side for every performance.
 - **Files**: folders and files for the show. Editors manage them; cast and crew preview them with a link and no account. Mark items Team only to keep them off the link, or lock a file or folder with a password. Search, sort, star, move and download several at once as a zip.
 - **Team**: owners, editors and view-only members, who join by invite link. Owners make roles, such as Deputy Stage Manager, give them to people, and choose which roles can edit.
 - **Profiles and chat**: a picture, role and colour for each person, a chat for each show, and direct messages between people who share a show. Chat needs a connection.
+- **Admin**: the first account on the site is its admin. Admins see everyone who has signed up and every show, and can change, suspend or delete accounts, open, change or delete shows, change who is on them, make other admins and post a notice. They can't read chats they aren't part of.
 - **Scripts that already have cues**: add a PDF with labels such as “LxQ 5 ↑” or “Stby Mics 3 & 4 ↓” typed on it, and the app offers to put each one on its layer, in the call list and in scenes. PDFs over 30 MB are stored as a smaller copy.
 - **Example show**: the site admin can offer one of their shows, from its Settings, as an example that anyone on the site can copy.
 - **Phones**: read and download the script, call the show and chat.

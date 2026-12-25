@@ -25,7 +25,7 @@ export function Team({ store, user, leave }) {
   return html`<div class="settings">
     <section><h2>People</h2>
       ${err && html`<p class="hint">${err}</p>`}
-      ${people && html`<ul class="people">${people.map((p) => html`<li key=${p.id}><button class="ghost who" onClick=${() => setWho(p.id)}><${Avatar} person=${p} size=${40} /><span><b>${p.name}${p.id === user.id ? ' (you)' : ''}</b><small>${[p.profile?.title, p.email].filter(Boolean).join(', ')}</small>${p.roles.length > 0 && html`<span class="chips">${named(p.roles).map((r) => html`<i key=${r.id}>${r.name}</i>`)}</span>`}</span></button>
+      ${people && html`<ul class="people">${people.map((p) => html`<li key=${p.id}><button class="ghost who" onClick=${() => setWho(p.id)}><${Avatar} person=${p} size=${40} /><span><b>${p.name}${p.id === user.id ? ' (you)' : ''}</b><small>${p.email}</small>${p.roles.length > 0 && html`<span class="chips">${named(p.roles).map((r) => html`<i key=${r.id}>${r.name}</i>`)}</span>`}</span></button>
         ${owner && roles.length > 0 && html`<button aria-label=${'Roles for ' + p.name} onClick=${() => setGiving(p.id)}>Roles</button>`}
         ${owner ? html`<select aria-label=${'Access for ' + p.name} value=${p.role} onChange=${(e) => { const role = e.target.value; e.target.value = p.role; act(() => api('PUT', `/shows/${store.id}/members/${p.id}`, { role })); }}>${Object.entries(ROLE).map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select>` : html`<span>${ROLE[p.access]}</span>`}${owner && p.access !== p.role && html`<small class="via">Can edit, as ${named(p.roles).filter((r) => r.access === 'editor').map((r) => r.name).join(', ')}</small>`}
         ${user.isAdmin && p.id !== user.id && html`<button class="ghost" onClick=${() => act(async () => { const { token } = await api('POST', `/users/${p.id}/reset-link`); setLink({ url: `${location.origin}/#/reset/${token}`, note: `Send this only to ${p.name}. It lets them choose a new password and works once, for 2 days.` }); })}>Reset password</button>`}
@@ -51,7 +51,7 @@ const toB64 = (blob) => new Promise((ok, no) => { const r = new FileReader(); r.
 /** Returns how many locked files had to be left out. */
 export async function backup(store, drive = false) {
   const records = [...store.recs.values()].filter((r) => !r.deleted && r.type !== 'folder' && r.type !== 'file').map(({ id, type, data }) => ({ id, type, data })), files = [];
-  for (const id of new Set([...store.list('script').map((s) => s.fileId), store.show.planFile, store.show.poster].filter(Boolean))) { const b = await getFile(store.id, id); files.push({ id, type: b.type, data: await toB64(b) }); }
+  for (const id of new Set([...store.list('script').map((s) => s.fileId), store.show.planFile, store.show.poster, ...store.list('chart').map((c) => c.plan?.file)].filter(Boolean))) { const b = await getFile(store.id, id); files.push({ id, type: b.type, data: await toB64(b) }); }
   let left = 0;
   if (drive) {
     if (store.list('file').reduce((n, f) => n + (f.size || 0), 0) > 250e6) throw new Error('The Files tab is over 250 MB. Download it from there in parts.');
@@ -79,6 +79,7 @@ export async function copyShow(records, suffix, files) {
   for (const [id, blob] of got) ids.set(id, await saveFile(store.id, blob, blob.type));
   store.mutate(records.map((r) => {
     if (r.type === 'show') { const { title, ...rest } = r.data; return { id: store.id, type: 'show', patch: { ...rest, planFile: ids.get(rest.planFile) || null, poster: ids.get(rest.poster) || null } }; }
+    if (r.type === 'chart' && r.data.plan) return { id: r.id, type: 'chart', patch: { ...r.data, plan: ids.has(r.data.plan.file) ? { ...r.data.plan, file: ids.get(r.data.plan.file) } : null } };
     return { id: r.id, type: r.type, patch: r.type === 'script' || r.type === 'file' ? { ...r.data, fileId: ids.get(r.data.fileId) } : r.data };
   }), { undo: false });
   await store.flush();

@@ -15,21 +15,34 @@ export function useFileUrl(showId, fileId) {
 }
 export const occupants = (chart, prefix) => Object.keys(chart || {}).filter((k) => k.startsWith(prefix) && chart[k]).map((k) => [k, chart[k]]);
 
+/** The page behind a chart: its own, or the one for every chart. `page` means it is shown whole, in place of the stage drawing. */
+export function planOf(s, chart) {
+  if (chart?.plan?.file) return chart.plan;
+  return s.planFile ? { file: s.planFile, ratio: s.planRatio || 1, w: s.planW || s.width, x: s.planX || 0, y: s.planY || 0, opacity: s.planOpacity ?? 0.6, page: !!s.planPage } : null;
+}
+/** The part of the world a chart shows when it isn't zoomed: [left, top, width, height]. */
+export function chartBox(s, chart, flip) {
+  const p = planOf(s, chart), unit = Math.max(s.width / 40, 0.2);
+  if (p?.page) { const h = p.w * p.ratio, x = p.x - p.w / 2, y = -p.y - h; return flip ? [-x - p.w, -y - h, p.w, h] : [x, y, p.w, h]; }
+  return [-(s.width / 2 + s.wing), flip ? -APRON * unit : -(s.depth + 1.5 * unit), s.width + 2 * s.wing, s.depth + (APRON + 1.5) * unit];
+}
+export const zoomBox = ([x, y, w, h], view) => (view ? [view.x - w / view.k / 2, view.y - h / view.k / 2, w / view.k, h / view.k] : [x, y, w, h]);
+
 /** x: + is stage left. y: + is upstage from the stage edge. Drawn with the audience at the bottom, or flipped. */
-export function Stage({ store, chart, prev, planUrl, flip, names, selected, focus, moved, svgRef, children, ...events }) {
-  const s = store.show, W = s.width, D = s.depth, G = s.wing, f = flip ? -1 : 1, unit = Math.max(W / 40, 0.2), ap = APRON * unit;
+export function Stage({ store, chart, prev, planUrl, flip, names, selected, focus, moved, svgRef, view, children, ...events }) {
+  const s = store.show, W = s.width, D = s.depth, G = s.wing, f = flip ? -1 : 1, unit = Math.max(W / 40, 0.2), plan = planOf(s, chart), whole = plan?.page;
   const X = (x) => f * x, Y = (y) => -f * y;
-  const vb = [-(W / 2 + G), flip ? -ap : -(D + 1.5 * unit), W + 2 * G, D + ap + 1.5 * unit];
+  const vb = chartBox(s, chart, flip);
   const step = s.unit === 'm' ? 1 : 2, line = [];
   for (let n = 0; n <= W / 2 + 0.01; n += step) line.push(n, ...(n ? [-n] : []));
   const people = new Map(store.list('performer').map((p) => [p.id, p])), pieces = new Map(store.list('piece').map((p) => [p.id, p]));
   const R = s.token * unit, at = (k, p) => moved?.[k] || p, sel = selected || new Set();
   const rect = (y0, y1, x0, x1) => ({ x: Math.min(X(x0), X(x1)), y: Math.min(Y(y0), Y(y1)), width: Math.abs(x1 - x0), height: Math.abs(y1 - y0) });
-  return html`<svg class="stage" ref=${svgRef} viewBox=${vb.join(' ')} preserveAspectRatio="xMidYMid meet" role="img" aria-label=${'Stage chart ' + (chart?.name || '')} ...${events}>
-    <rect class="wings" x=${vb[0]} y=${vb[1]} width=${vb[2]} height=${vb[3]} />
-    <rect class="deck" ...${rect(0, D, -W / 2, W / 2)} />
-    ${planUrl && html`<g transform=${flip ? 'rotate(180)' : ''}><image href=${planUrl} x=${(s.planX || 0) - (s.planW || W) / 2} y=${-(s.planY || 0) - (s.planW || W) * (s.planRatio || 1)} width=${s.planW || W} height=${(s.planW || W) * (s.planRatio || 1)} opacity=${s.planOpacity ?? 0.6} /></g>`}
-    <g class="grid" stroke-width=${0.05 * unit}>
+  return html`<svg class="stage" ref=${svgRef} viewBox=${zoomBox(vb, view).join(' ')} preserveAspectRatio="xMidYMid meet" role="img" aria-label=${'Stage chart ' + (chart?.name || '')} ...${events}>
+    <rect class=${whole ? 'sheet-white' : 'wings'} x=${vb[0]} y=${vb[1]} width=${vb[2]} height=${vb[3]} />
+    ${!whole && html`<rect class="deck" ...${rect(0, D, -W / 2, W / 2)} />`}
+    ${planUrl && plan && html`<g transform=${flip ? 'rotate(180)' : ''}><image href=${planUrl} x=${plan.x - plan.w / 2} y=${-plan.y - plan.w * plan.ratio} width=${plan.w} height=${plan.w * plan.ratio} opacity=${plan.opacity} /></g>`}
+    ${!whole && html`<g class="grid" stroke-width=${0.05 * unit}>
       <line x1=${0} y1=${Y(0)} x2=${0} y2=${Y(D)} />
       ${[-0.25, 0.25].map((q) => html`<line class="faint" x1=${X(q * W)} y1=${Y(0)} x2=${X(q * W)} y2=${Y(D)} />`)}
       ${[1 / 3, 2 / 3].map((q) => html`<line class="faint" x1=${-W / 2} y1=${Y(q * D)} x2=${W / 2} y2=${Y(q * D)} />`)}
@@ -38,7 +51,7 @@ export function Stage({ store, chart, prev, planUrl, flip, names, selected, focu
       ${line.map((n) => html`<line x1=${X(n)} x2=${X(n)} y1=${Y(0)} y2=${Y(-0.5 * unit)} stroke-width=${0.07 * unit} /><text x=${X(n)} y=${Y(-1.25 * unit)} dy=".35em">${Math.abs(n)}</text>`)}
       <text class="aud" x="0" y=${Y(-2.9 * unit)} dy=".35em">AUDIENCE</text>
       <text class="aud" x=${X(W / 2 + G / 2)} y=${Y(-2.9 * unit)} dy=".35em">SL</text><text class="aud" x=${X(-W / 2 - G / 2)} y=${Y(-2.9 * unit)} dy=".35em">SR</text>
-    </g>
+    </g>`}
     ${occupants(chart, 's:').map(([k, p0]) => {
       const pc = pieces.get(k.slice(2)); if (!pc) return null;
       const p = at(k, p0);
