@@ -23,3 +23,17 @@ self.addEventListener('fetch', (e) => {
   const key = e.request.mode === 'navigate' ? '/' : url.pathname;
   e.respondWith(caches.open(CACHE).then((c) => c.match(key)).then((hit) => hit || fetch(e.request)));
 });
+
+/* ----- notifications ----- */
+self.addEventListener('push', (e) => {
+  let m = {}; try { m = e.data.json(); } catch { /* say something anyway: browsers expect every push to show */ }
+  e.waitUntil(self.registration.showNotification(m.title || 'SM Write', { body: m.body || 'You have a new message.', icon: '/icon-192.png', badge: '/badge-96.png', tag: m.tag, renotify: !!m.tag, data: { url: m.url || '/' } }));
+});
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close(); const url = new URL(e.notification.data?.url || '/', location.origin).href;
+  e.waitUntil((async () => {
+    const [open] = await self.clients.matchAll({ type: 'window' });
+    if (open) try { await open.focus(); await open.navigate(url); return; } catch { /* open a new one */ }
+    await self.clients.openWindow(url);
+  })());
+});

@@ -9,6 +9,7 @@ import { Drive, PublicFiles } from './drive.js';
 import { ShowSettings, Poster, runDates } from './settings.js';
 import { Avatar, ProfilePage, applyColor } from './profile.js';
 import { AdminPage, DEFAULT_HOLD } from './admin.js';
+import { renewPush, stopPush } from './notify.js';
 import { PublicScript } from './readscript.js';
 import { ChatLink, ChatPage, resetChat } from './chat.js';
 import { PrintDialog } from './print.js';
@@ -130,7 +131,7 @@ function App() {
     if (old && old.id !== user.id) { closeAll(); resetChat(); }
     localStorage.setItem('pc-user', JSON.stringify(user));
     await openLocal(user.id);
-    setSt({ phase: 'in', user });
+    setSt({ phase: 'in', user }); renewPush();
     if (showId) { await refreshShowList().catch(() => {}); go(`/show/${showId}/script`); }
     else if (/^#\/(reset|join)/.test(location.hash)) go('/');
   }
@@ -147,7 +148,7 @@ function App() {
     try {
       const me = await api('GET', '/me');
       if (me.held) return hold(me.held);
-      if (me.user) { if (!u || me.user.id !== u.id) await enter(me.user); else { localStorage.setItem('pc-user', JSON.stringify(me.user)); setSt({ phase: 'in', user: me.user }); } }
+      if (me.user) { if (!u || me.user.id !== u.id) await enter(me.user); else { localStorage.setItem('pc-user', JSON.stringify(me.user)); setSt({ phase: 'in', user: me.user }); renewPush(); } }
       else if (!u) setSt({ phase: me.needsSetup ? 'setup' : 'login', signup: me.signup });
       else setSt({ phase: 'in', user: u, signedOut: true, signup: me.signup });
     } catch (e) { if (!u) setSt({ phase: 'offline', message: e.message }); }
@@ -158,6 +159,7 @@ function App() {
   async function signOut() {
     const n = await unsyncedCount().catch(() => 0);
     if (n && !await ask({ title: "Some work hasn't synced", body: 'Signing out clears this device, and changes made offline would be lost. Reconnect and wait for “Saved” first.', action: 'Sign out and lose changes' })) return;
+    if (navigator.onLine) await Promise.race([stopPush().catch(() => {}), new Promise((ok) => setTimeout(ok, 3000))]);
     try { await api('POST', '/logout'); } catch { return toast("You're offline. Sign out when you have a connection."); }
     setSt({ phase: 'boot' }); await new Promise((ok) => setTimeout(ok, 50)); // close every page first, so nothing reads what is being cleared
     closeAll(); await wipeLocal(); localStorage.removeItem('pc-user'); localStorage.removeItem('pc-held'); location.hash = '/'; location.reload();
@@ -178,7 +180,7 @@ function App() {
   if (['setup', 'login', 'signup'].includes(st.phase)) return html`<${Account} key=${st.phase} mode=${st.phase} signup=${st.signup} onMode=${(phase) => setSt({ ...st, phase })} onDone=${(r) => arrive(r)} />`;
   if (st.phase === 'offline') return html`<main class="door"><div><h1>Can't connect</h1><p>${st.message}</p><p class="hint">Sign in once on this device while online. After that, your shows open without a connection.</p><button class="primary" onClick=${boot}>Try again</button></div></main>`;
   if (st.phase === 'nostorage') return html`<main class="door"><div><h1>This browser is blocking storage</h1><p>SM Write keeps your shows on this device so they work offline. Leave private browsing or allow site data, then reload.</p></div></main>`;
-  if (route[0] === 'me') return html`<div class="home"><${TopBar} user=${st.user} /><${ProfilePage} user=${st.user} onUser=${onUser} signOut=${signOut} /></div>`;
+  if (route[0] === 'me') return html`<div class="home"><${TopBar} user=${st.user} /><${ProfilePage} user=${st.user} onUser=${onUser} signOut=${signOut} at=${route[1]} /></div>`;
   if (route[0] === 'admin' && st.user.isAdmin) return html`<div class="home"><${TopBar} user=${st.user} /><${AdminPage} user=${st.user} go=${go} start=${route[1]} /></div>`;
   if (route[0] === 'chat') return html`<div class="show"><${TopBar} user=${st.user} /><${ChatPage} me=${st.user} channel=${route[1] ? decodeURIComponent(route[1]) : null} /></div>`;
   if (route[0] === 'show' && route[1]) return html`<${ShowPage} key=${route[1]} id=${route[1]} tab=${route[2] || 'script'} user=${st.user} signIn=${signIn} />`;

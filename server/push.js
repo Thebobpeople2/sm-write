@@ -1,0 +1,34 @@
+// Notifications to phones and computers, through the push service of each browser.
+import * as webpush from 'web-push';
+
+// The address of a subscription comes from the browser, so only send to the real push services.
+const SERVICES = /^(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|web\.push\.apple\.com|([a-z0-9-]+\.)+(push\.apple\.com|push\.services\.mozilla\.com|notify\.windows\.com))$/;
+export function goodAddress(url) { try { const u = new URL(url); return u.protocol === 'https:' && !u.port && !u.username && url.length < 1000 && SERVICES.test(u.hostname); } catch { return false; } }
+
+const deliver = (sub, message, options) => webpush.sendNotification(sub, message, options);
+export function pushSender({ db, send = deliver }) {
+  let keys;
+  /** This site's own pair of keys, made the first time they are needed. */
+  async function ready() {
+    if (keys) return keys;
+    await db.q("insert into site_settings values ('push', $1) on conflict (key) do nothing", [JSON.stringify(webpush.generateVAPIDKeys())]);
+    return (keys = JSON.parse((await db.q("select value from site_settings where key='push'"))[0].value));
+  }
+  /** Tell people, on each device where they asked for it. Never throws: a message is sent whether or not anyone hears of it. */
+  async function tell(site, userIds, message, { direct } = {}) {
+    try {
+      if (!userIds.length) return;
+      const subs = await db.q(`select p.* from push_subs p join sessions s on s.token_hash=p.session_hash join users u on u.id=p.user_id
+        where p.user_id = any($1::text[]) and s.expires_at > now() and not u.suspended ${direct ? '' : 'and p.shows'}`, [userIds]);
+      if (!subs.length) return;
+      const k = await ready(), options = { TTL: 86400, urgency: 'high', timeout: 10000, vapidDetails: { subject: site, publicKey: k.publicKey, privateKey: k.privateKey } };
+      await Promise.all(subs.map(async (s) => {
+        try { await send({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, JSON.stringify(message), options); } catch (e) {
+          if (e.statusCode === 404 || e.statusCode === 410) await db.q('delete from push_subs where endpoint=$1', [s.endpoint]); // turned off in the browser
+          else console.error('Notification not sent:', e.statusCode || '', e.message);
+        }
+      }));
+    } catch (e) { console.error('Notifications failed:', e.message); }
+  }
+  return { ready, tell };
+}

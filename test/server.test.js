@@ -2,11 +2,14 @@ import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../server/db.js';
 import { createApp } from '../server/app.js';
+import { goodAddress } from '../server/push.js';
+import * as webpush from 'web-push';
+import { createECDH, randomBytes } from 'node:crypto';
 
-let db, srv, base;
+let db, srv, base; const pushes = [];
 before(async () => {
   db = await openDb({ dir: 'memory://', url: process.env.TEST_DATABASE_URL || '' });
-  srv = createApp(db).listen(0);
+  srv = createApp(db, { sendPush: async (sub, m, o) => { if (/gone/.test(sub.endpoint)) throw Object.assign(new Error('gone'), { statusCode: 410 }); pushes.push({ to: sub.endpoint.split('/').pop(), o, ...JSON.parse(m) }); } }).listen(0);
   await new Promise((r) => srv.once('listening', r));
   base = `http://127.0.0.1:${srv.address().port}/api`;
 });
@@ -296,4 +299,25 @@ test('the script link gives the script and nothing else', async () => {
   const files = (await owner('POST', S + '/share', { on: true })).body.token; assert.equal((await stranger('GET', '/public-script/' + files)).status, 404); assert.equal((await stranger('GET', '/public/' + files)).status, 200); assert.ok(!JSON.stringify((await stranger('GET', '/public/' + files)).body).includes('pdf1'));
   await owner('PUT', S + '/share', { cues: false }); const bare = (await stranger('GET', P)).body; assert.deepEqual([bare.cues, bare.marks, bare.scenes, bare.depts], [[], [], [], []]);
   await owner('POST', S + '/share', { on: false, kind: 'script' }); assert.equal((await stranger('GET', P)).status, 404); assert.equal((await stranger('GET', P + '/file')).status, 404); assert.equal((await stranger('GET', '/public/' + files)).status, 200); await owner('DELETE', S);
+});
+
+test('notifications go to the right people, and only while they are signed in', async () => {
+  const ec = createECDH('prime256v1'); ec.generateKeys(); const keys = { p256dh: ec.getPublicKey('base64url'), auth: randomBytes(16).toString('base64url') }, at = (n) => ({ endpoint: 'https://fcm.googleapis.com/fcm/send/' + n, keys });
+  for (const bad of ['http://fcm.googleapis.com/x', 'https://localhost/x', 'https://fcm.googleapis.com.evil.com/x', 'https://evil.com/fcm.googleapis.com', 'https://169.254.169.254/', 'https://fcm.googleapis.com:8443/x', 'nope']) assert.ok(!goodAddress(bad), bad); for (const ok of ['https://web.push.apple.com/Q', 'https://wns2-by3p.notify.windows.com/w', 'https://updates.push.services.mozilla.com/wpush/v2/a']) assert.ok(goodAddress(ok), ok);
+  await owner('POST', '/shows', { id: 'pn', title: 'Push Show' }); const mk = async (n) => { const c = client(), r = await c('POST', `/invite/${(await owner('POST', '/shows/pn/invites', { role: 'viewer' })).body.token}`, acct(n)); return [c, r.body.user.id]; };
+  const [amy, amyId] = await mk('amy'), [bo, boId] = await mk('bo'), me = (await owner('GET', '/me')).body.user.id; let n = 0;
+  const say = async (c, channel, body) => { pushes.length = 0; await c('POST', '/chat/messages', { id: 'pn' + n++, channel, body }); await new Promise((r) => setTimeout(r, 150)); return pushes.map((p) => p.to).sort(); };
+  assert.equal((await client()('GET', '/push')).status, 401); assert.equal((await amy('POST', '/push', { endpoint: 'https://evil.com/x', keys })).status, 400); assert.equal((await amy('POST', '/push', { endpoint: at('x').endpoint })).status, 400);
+  const k = (await amy('GET', '/push')).body.key; assert.equal((await bo('GET', '/push')).body.key, k); assert.ok(!/privateKey/.test(JSON.stringify((await owner('GET', '/admin')).body)));
+  await amy('POST', '/push', at('amy')); await bo('POST', '/push', { ...at('bo'), shows: false }); await owner('POST', '/push', at('own'));
+  assert.deepEqual(await say(owner, 'show:pn', 'Places'), ['amy']); assert.equal(pushes[0].title, 'Push Show'); assert.equal(pushes[0].body, 'olive: Places'); assert.equal(pushes[0].url, '/#/chat/show%3Apn');
+  const real = webpush.generateRequestDetails(at('amy'), 'hello', pushes[0].o); assert.equal(real.headers.TTL, 86400); assert.match(real.headers.Authorization, /^vapid t=/); assert.ok(real.body.length > 20);
+  const dm = 'dm:' + [me, boId].sort().join(':'); assert.deepEqual(await say(owner, dm, 'x'.repeat(400)), ['bo']); assert.equal(pushes[0].title, 'olive'); assert.equal(pushes[0].body.length, 180); assert.deepEqual(await say(bo, dm, 'hi'), ['own']);
+  await amy('GET', '/chat/messages?channel=show:pn'); assert.deepEqual(await say(owner, 'show:pn', 'seen on screen'), []); // it is open in front of them
+  pushes.length = 0; await bo('POST', '/push/test'); assert.deepEqual(pushes.map((p) => p.to), ['bo']);
+  await bo('POST', '/push/off', at('own')); assert.deepEqual(await say(bo, dm, 'still'), ['own']); // someone else's stays
+  await owner('PUT', `/admin/users/${boId}`, { suspended: true }); assert.deepEqual(await say(owner, dm, 'held'), []); await owner('PUT', `/admin/users/${boId}`, { suspended: false }); assert.deepEqual(await say(owner, dm, 'back'), ['bo']);
+  await bo('POST', '/logout'); assert.deepEqual(await say(owner, dm, 'out'), []);
+  await amy('POST', '/push', at('gone')); await say(owner, 'show:pn', 'a'); assert.equal((await db.q('select 1 from push_subs where user_id=$1', [amyId])).length, 0 + (await db.q("select 1 from push_subs where endpoint like '%/gone'")).length);
+  await owner('DELETE', '/shows/pn'); await owner('POST', '/push/off', at('own'));
 });

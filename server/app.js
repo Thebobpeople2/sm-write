@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hashPassword, checkPassword, newToken, hashToken, newId } from './auth.js';
 import { byOrder } from '../public/js/logic.js';
+import { pushSender, goodAddress } from './push.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = path.join(ROOT, 'public');
@@ -57,7 +58,7 @@ function throttle(key, max = 10) {
   a.n++;
 }
 
-export function createApp(db) {
+export function createApp(db, { sendPush } = {}) {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -295,6 +296,26 @@ export function createApp(db) {
       if (writing) need(await knows(userId, a === userId ? b : a), 403, "You can only message people you share a show with.");
     }
   }
+  /* ----- notifications ----- Each belongs to a sign-in, so signing out, or being signed out, stops it. */
+  const push = pushSender({ db, send: sendPush }), siteUrl = (req) => 'https://' + req.host;
+  api.get('/push', auth, async (req, res) => { res.json({ key: (await push.ready()).publicKey }); });
+  api.post('/push', auth, async (req, res) => {
+    const { endpoint, keys, shows } = req.body || {}, key = (v, min, max) => typeof v === 'string' && /^[\w-]+=*$/.test(v) && v.length >= min && v.length <= max;
+    need(typeof endpoint === 'string' && goodAddress(endpoint) && key(keys?.p256dh, 80, 100) && key(keys?.auth, 16, 40), 400, "This browser's notifications aren't supported.");
+    await db.q('insert into push_subs values ($1,$2,$3,$4,$5,$6) on conflict (endpoint) do update set user_id=excluded.user_id, session_hash=excluded.session_hash, p256dh=excluded.p256dh, auth=excluded.auth, shows=excluded.shows', [endpoint, req.user.id, req.tokenHash, keys.p256dh, keys.auth, shows !== false]);
+    await db.q('delete from push_subs where session_hash=$1 and endpoint<>$2', [req.tokenHash, endpoint]); // one device each
+    res.json({ ok: true });
+  });
+  api.post('/push/off', auth, async (req, res) => { await db.q('delete from push_subs where endpoint=$1 and user_id=$2', [String(req.body?.endpoint || ''), req.user.id]); res.json({ ok: true }); });
+  api.post('/push/test', auth, async (req, res) => { throttle('push|' + req.user.id); await push.tell(siteUrl(req), [req.user.id], { title: 'SM Write', body: 'Notifications are working.', url: '/#/chat', tag: 'test' }, { direct: true }); res.json({ ok: true }); });
+  const watching = new Map(); // who has which chat on screen, so their phone stays quiet
+  const isWatching = (uid, channel) => Date.now() - (watching.get(uid + '|' + channel) || 0) < 5000;
+  async function announce(req, channel, body) {
+    const direct = channel.startsWith('dm:'), me = req.user, [, a, b] = channel.split(':');
+    const to = direct ? [a === me.id ? b : a] : (await db.q('select user_id from members where show_id=$1 and user_id<>$2', [a, me.id])).map((r) => r.user_id);
+    const line = body.length > 180 ? body.slice(0, 179) + '…' : body, title = direct ? me.name : (await db.q('select title from shows where id=$1', [a]))[0]?.title;
+    await push.tell(siteUrl(req), to.filter((u) => !isWatching(u, channel)), { title, body: direct ? line : `${me.name}: ${line}`, url: '/#/chat/' + encodeURIComponent(channel), tag: channel }, { direct });
+  }
   api.get('/chat', auth, async (req, res) => {
     const me = req.user.id;
     const people = await db.q(`select id, name, profile from users where id<>$1 and id in (${TEAMMATES}) order by name`, [me]);
@@ -317,6 +338,7 @@ export function createApp(db) {
   api.get('/chat/messages', auth, async (req, res) => {
     const channel = String(req.query.channel || ''), before = Number.parseInt(req.query.before, 10) || 2147483647;
     await openChannel(req.user.id, channel, false);
+    if (!req.query.before) { if (watching.size > 5000) watching.clear(); watching.set(req.user.id + '|' + channel, Date.now()); }
     const rows = await db.q(`select m.seq, m.id, m.user_id, m.deleted, case when m.deleted then '' else m.body end body, m.created_at, u.name, u.profile
       from messages m left join users u on u.id=m.user_id where m.channel=$1 and m.seq<$2 order by m.seq desc limit 60`, [channel, before]);
     const top = await siteOwner(), roles = channel.startsWith('show:') && await rolesOn([channel.slice(5)]);
@@ -327,8 +349,9 @@ export function createApp(db) {
     const { id, channel } = req.body || {}, body = text(req.body?.body, 4000);
     need(ID.test(id || '') && body, 400, 'Write a message first.');
     await openChannel(req.user.id, channel, true);
-    await db.q('insert into messages (id,channel,user_id,body) values ($1,$2,$3,$4) on conflict (id) do nothing', [id, channel, req.user.id, body]);
+    const added = await db.q('insert into messages (id,channel,user_id,body) values ($1,$2,$3,$4) on conflict (id) do nothing returning id', [id, channel, req.user.id, body]);
     res.json({ ok: true });
+    if (added.length) announce(req, channel, body).catch((e) => console.error('Notifications failed:', e.message));
   });
   api.delete('/chat/messages/:mid', auth, async (req, res) => {
     const rows = await db.q("update messages set deleted=true, body='' where id=$1 and user_id=$2 returning id", [req.params.mid, req.user.id]);

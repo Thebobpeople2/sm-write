@@ -2,6 +2,7 @@ import { html, useState, useEffect, useLayoutEffect, useRef, ask, toast } from '
 import { api } from './store.js';
 import { Avatar, PersonCard, dmWith } from './profile.js';
 import { uid } from './logic.js';
+import { PushHint } from './notify.js';
 
 /* The channel list is polled in one place: often while a chat is open, rarely for the unread badge. */
 let data = null, error = '', timer, fast = 0; const subs = new Set();
@@ -38,7 +39,7 @@ export function ChatPage({ me, channel }) {
   return html`<div class=${'chat' + (channel ? ' open' : '')}><aside class="side chat-list"><h2>Shows</h2>${shows.length ? html`<ul>${shows.map(row)}</ul>` : html`<p class="hint">Your shows' chats appear here.</p>`}
       ${dms.length > 0 && html`<h2>Direct messages</h2><ul>${dms.map(row)}</ul>`}
       ${(!d.people.length || fresh.length > 0 || q) && html`<h2>Start a chat</h2>`}${d.people.length > 6 && html`<input type="search" aria-label="Find someone" placeholder="Find someone" value=${q} onInput=${(e) => setQ(e.target.value)} />`}
-      ${d.people.length ? html`<ul>${fresh.map((p) => html`<li key=${p.id}><a href=${dmWith(me.id, p.id)}><${Avatar} person=${p} /><span><b>${p.name}</b>${p.role && html`<small class="role">${p.role}</small>`}</span></a></li>`)}</ul>` : html`<p class="hint">Invite people to a show, and you can message them here.</p>`}</aside>
+      ${d.people.length ? html`<ul>${fresh.map((p) => html`<li key=${p.id}><a href=${dmWith(me.id, p.id)}><${Avatar} person=${p} /><span><b>${p.name}</b>${p.role && html`<small class="role">${p.role}</small>`}</span></a></li>`)}</ul>` : html`<p class="hint">Invite people to a show, and you can message them here.</p>`}<${PushHint} /></aside>
     ${open ? html`<${Thread} key=${open.id} me=${me} channel=${open} />` : html`<div class="empty thread-empty"><p>${channel ? 'This chat is no longer available.' : 'Pick a chat to read it.'}</p></div>`}</div>`;
 }
 

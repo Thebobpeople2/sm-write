@@ -1,6 +1,7 @@
 import { html, useState, useEffect, Modal, toast } from './ui.js';
 import { api } from './store.js';
 import { pickImage } from './image.js';
+import { Notifications } from './notify.js';
 import { initials, COLORS } from './logic.js';
 
 export const dmWith = (me, other) => '#/chat/' + encodeURIComponent('dm:' + [me, other].sort().join(':'));
@@ -21,7 +22,7 @@ export function PersonCard({ id, me, onClose }) {
     ${me !== p.id && p.canMessage && html`<footer><a class="button primary" href=${dmWith(me, p.id)} onClick=${onClose}>Message</a></footer>`}`}<//>`;
 }
 
-export function ProfilePage({ user, onUser, signOut }) {
+export function ProfilePage({ user, onUser, signOut, at }) {
   const [{ roles, site }, setRoles] = useState({ roles: [], site: [] }); useEffect(() => { api('GET', '/me/roles').then(setRoles).catch(() => {}); }, []);
   const start = () => ({ name: user.name, pronouns: '', phone: '', bio: '', ...user.profile }), [f, setF] = useState(start), [busy, setBusy] = useState(false), [pw, setPw] = useState({ current: '', password: '' });
   const input = (k, label, props = {}) => html`<label class="field"><span>${label}</span><input value=${f[k] || ''} onInput=${(e) => setF({ ...f, [k]: e.target.value })} ...${props} /></label>`;
@@ -37,6 +38,7 @@ export function ProfilePage({ user, onUser, signOut }) {
       <label class="field"><span>About you</span><textarea rows="3" maxlength="600" value=${f.bio || ''} onInput=${(e) => setF({ ...f, bio: e.target.value })}></textarea></label>
       <div class="field"><span>Your colour, used for your picture and the app's buttons</span><div class="swatches">${COLORS.map((c) => html`<button type="button" aria-label=${'Colour ' + c} aria-pressed=${f.color === c} style=${{ background: c }} onClick=${() => setF({ ...f, color: c })}></button>`)}<button type="button" class="reset" aria-pressed=${!f.color} onClick=${() => setF({ ...f, color: null })}>Default</button></div></div>
       <button class="primary" disabled=${busy}>Save profile</button></form>
+    <${Notifications} focus=${at === 'notifications'} />
     <section><h2>Sign-in</h2><p class="hint">You sign in as ${user.email}.</p>
       <form onSubmit=${password}><div class="row2"><label class="field"><span>Current password</span><input type="password" required autocomplete="current-password" value=${pw.current} onInput=${(e) => setPw({ ...pw, current: e.target.value })} /></label><label class="field"><span>New password (at least 8 characters)</span><input type="password" required minlength="8" autocomplete="new-password" value=${pw.password} onInput=${(e) => setPw({ ...pw, password: e.target.value })} /></label></div>
       <div class="row"><button disabled=${busy}>Change password</button><button type="button" class="danger-text" onClick=${signOut}>Sign out</button></div></form></section></main>`;

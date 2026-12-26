@@ -5,7 +5,7 @@ import { readCues } from './readcues.js';
 import { Scenes } from './scenes.js';
 import { CheckPanel } from './check.js';
 import { checkCues } from './checkcues.js';
-import { uid, byOrder, byPlace, between, suggestNumber, cueLabel, isVisible, TEXT_LINE, deleteCueOps, scriptOrder, buildSteps, pageRef, pageName, textTall, scaleFmt, refit, HIGHLIGHTS, COLORS, textColors, pageRange, DEFAULT_DEPTS, parseTimer, mmss, sceneMarks, markScene } from './logic.js';
+import { uid, byOrder, byPlace, between, suggestNumber, cueLabel, isVisible, TEXT_LINE, deleteCueOps, scriptOrder, buildSteps, pageRef, pageName, textTall, scaleFmt, refit, HIGHLIGHTS, COLORS, textColors, pageRange, DEFAULT_DEPTS, parseTimer, sceneMarks, markScene, timeWords } from './logic.js';
 import { Overlay, settle, marker, margins, pageTotal, homeX, cueColor, CUE_SIZE, NOTE } from './overlay.js';
 import { RichText } from './richtext.js';
 import { useLayers } from './layers.js';
@@ -322,7 +322,7 @@ function CueEditor({ store, edit, cue, depts, layers, doc, openChart, remove, sw
   const resize = (n) => { n = Math.min(300, Math.max(4, Math.round(n * 10) / 10)); keep(timer ? 'size' : 'cueSize', n); save({ size: n }); };
   const i = cues.findIndex((c) => c.id === cue.id);
   return html`<section class="group"><button class="ghost back" onClick=${back}>← Cue list</button><h3><i style=${{ background: cueColor(cue, depts) }}></i>${cueLabel(cue, depts)}</h3>
-    ${timer && html`<div class="row2"><${Field} label="Time, such as 25 or 1:30" value=${mmss(cue.secs || 0)} disabled=${!edit} onSave=${(v) => { const t = parseTimer(v); t ? save({ secs: t.secs }) : toast('Type a time, such as 25 or 1:30.'); }} /><${Field} label="What it is for" maxlength="60" value=${cue.number} disabled=${!edit} onSave=${(v) => save({ number: v.trim() })} /></div>
+    ${timer && html`<div class="row2"><${Field} label="Time, such as 25 or 1:30" value=${timeWords(cue.secs || 0)} disabled=${!edit} onSave=${(v) => { const t = parseTimer(v); t ? save({ secs: t.secs }) : toast('Type a time, such as 25 or 1:30.'); }} /><${Field} label="What it is for" maxlength="60" value=${cue.number} disabled=${!edit} onSave=${(v) => save({ number: v.trim() })} /></div>
     <label class="check"><input type="checkbox" disabled=${!edit} checked=${cue.auto !== false} onChange=${(e) => save({ auto: e.target.checked })} />Start by itself with the GO above it. Untick to start it with its own press.</label>`}
     ${!note && !timer && html`<div class="cue-name"><${Field} label=${plain ? 'Words on the script' : `After “${depts.get(cue.dept)?.code}”, such as 5 or 3, 4 & 11`} value=${cue.number} disabled=${!edit} onSave=${(v) => save({ number: v.trim() })} /></div>
     ${edit && html`<div class="row tight"><span class="hint">Add</span>${['↑', '↓'].map((a) => html`<button aria-label=${a === '↑' ? 'Up arrow' : 'Down arrow'} onClick=${() => { const n = (store.get(cue.id).number || '').replace(/\s*[↑↓]$/, ''); save({ number: `${n} ${a}`.trim() }); }}>${a}</button>`)}</div>`}`}
@@ -413,7 +413,7 @@ function ImportScript({ store, replacing, onTaken, onClose }) {
   if (found) {
     const n = (k) => found.cues.filter((c) => c.kind === k).length, newScenes = !store.list('scene').length && found.scenes.length, had = store.list('cue').length;
     return html`<${Modal} title="This script already has cues" onClose=${onClose}><p>Found <b>${n('cue')} cues</b> and <b>${n('standby')} standbys</b>${n('timer') ? html`, <b>${n('timer')} ${n('timer') === 1 ? 'countdown' : 'countdowns'}</b>` : ''} written on it${newScenes ? html`, and <b>${newScenes} scenes</b>` : ''}.</p>
-      <ul class="found">${found.cues.slice(0, 6).map((c) => html`<li>${c.kind === 'timer' ? `Wait ${mmss(c.secs)}` : c.kind === 'standby' ? 'Stby ' : ''}${c.plain || c.kind === 'timer' ? '' : c.code + ' '}${c.number}<em>PDF page ${c.page}</em></li>`)}${found.cues.length > 6 && html`<li>and ${found.cues.length - 6} more</li>`}</ul>
+      <ul class="found">${found.cues.slice(0, 6).map((c) => html`<li>${c.kind === 'timer' ? timeWords(c.secs) : c.kind === 'standby' ? 'Stby ' : ''}${c.plain || c.kind === 'timer' ? '' : c.code + ' '}${c.number}<em>PDF page ${c.page}</em></li>`)}${found.cues.length > 6 && html`<li>and ${found.cues.length - 6} more</li>`}</ul>
       <p class="hint">Adding them puts each one on its layer and in the call list. The page keeps its own writing, so nothing is drawn twice. Check the order before you call from it.</p>
       ${had > 0 && html`<p class="hint">This show already has ${had} ${had === 1 ? 'cue' : 'cues'}. They stay, so skip this if they are the same ones.</p>`}
       <footer><button onClick=${onClose}>Skip</button><button class="primary" onClick=${take}>Add the cues</button></footer><//>`;

@@ -129,7 +129,7 @@ dialog{border:0;border-radius:12px;padding:0;width:min(440px,calc(100vw - 32px))
 .follow{display:flex;justify-content:space-between;align-items:center;background:#2c3a41;border-radius:7px;padding:6px 6px 6px 12px;margin-top:10px}
 .last{color:#a3b0b7;margin-top:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .next{padding:4px 0 12px;min-height:104px}.what{font:600 44px/1.05 var(--cond);overflow-wrap:anywhere}.desc{font-size:18px;margin-top:4px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.go-row{display:grid;grid-template-columns:84px 1fr;gap:8px}.go{height:84px;font:600 40px var(--cond);letter-spacing:.03em;border:0;border-radius:10px;background:var(--green);color:#fff}.go.standby{background:var(--danger)}.go:active{filter:brightness(1.2)}
+.go-row{display:grid;grid-template-columns:84px 1fr;gap:8px}.go{height:84px;font:600 40px var(--cond);letter-spacing:.03em;border:0;border-radius:10px;background:var(--green);color:#fff}.go:active{filter:brightness(1.2)}
 .upcoming{position:relative;flex:1;overflow-y:auto;margin:12px -8px 8px;min-height:90px}.upcoming button{display:flex;gap:10px;align-items:baseline;width:100%;background:none!important;border-color:transparent!important;text-align:left;white-space:normal;padding:4px 8px;opacity:1}.upcoming b{font:600 18px var(--cond);min-width:84px}.upcoming span{color:#a3b0b7}.upcoming .now button{background:#33404700;outline:2px solid #e6ebed;outline-offset:-2px}.upcoming .past{opacity:.4}
 .mini{position:relative;height:210px;flex:none}.mini span{position:absolute;left:8px;top:5px;color:#1f2529;background:#ffffffd9;border-radius:4px;padding:0 6px;font-size:13px}
 .call-foot{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
@@ -181,3 +181,5 @@ dialog{border:0;border-radius:12px;padding:0;width:min(440px,calc(100vw - 32px))
 .team .people li{flex-wrap:nowrap}.team .people .who{flex:1;min-width:0}
 @media(max-width:760px){.team .access{min-width:0}}
 .modal .check{display:flex;margin:4px 0;padding:3px 0}.door .big+.hint{margin-top:12px}
+.auto-end{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:var(--paper);border-radius:8px;padding:10px 14px;margin-bottom:12px}.auto-end span{flex:1;min-width:180px}.push-hint{margin:16px 8px}
+#notifications .check{display:flex;margin:6px 0}

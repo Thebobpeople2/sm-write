@@ -49,18 +49,26 @@ export function Call({ store, user }) {
   // Opening the calling screen starts nothing. This does. If the show opens on a scene, that begins with it.
   const start = () => { const now = Date.now(), open = steps[0]?.kind === 'scene' && steps[0]; setReady(false); setEarly(''); store.mutate([{ id: uid(), type: 'run', patch: { startedAt: now, notes: early, by: user.name, device: getClientId(), at: open ? place(0) : null, ['t:' + now]: { kind: 'event', label: 'Show started' }, ...(open ? { ['t:' + (now + 1)]: { kind: 'scene', id: open.cues[0].id, label: stepLabel(open, depts) } } : {}) } }], { undo: false }); };
   const place = (i) => { const c = steps[i].cues.at(-1); return { id: c.id, kind: c.kind, page: c.page, y: c.y, i }; };
+  const ending = (at) => ({ endedAt: at, closing: null, ['t:' + at]: { kind: 'event', event: 'end', label: 'Show ended' } });
+  const [autoEnded, setAutoEnded] = useState(null); useEffect(() => { if (autoEnded) setReport(autoEnded); }, [autoEnded]);
+  const closeNow = mine && run.closing && !run.breakAt && !counts.some((c) => c.ends > Date.now());
+  useEffect(() => { if (closeNow) { save(ending(Math.max(Date.now(), (log.at(-1)?.at || 0) + 1))); setAutoEnded(run.id); } }, [closeNow]);
+  /** The last call was made by mistake, or the show went on: pick the run up where it was. */
+  function keepGoing(id) { const r = store.get(id); store.mutate([{ id, type: 'run', patch: { endedAt: null, closing: null, ...Object.fromEntries(entries(r).filter((e) => e.event === 'end').map((e) => [e.key, null])) } }], { undo: false }); setReport(null); setAutoEnded(null); setReady(false); }
   function advance() {
     if (!mine || !step || run.breakAt) return;
     const now = Math.max(Date.now(), (log.at(-1)?.at || 0) + 1);
     const timers = [...(step.timers || []), ...(step.kind === 'timer' ? step.cues : [])];
-    save({ ...Object.assign({}, ...timers.map((c) => count(c.secs || 0, c.number || 'Wait', step.cues[0].id))), at: place(pos), ['t:' + now]: { kind: step.kind, id: step.cues[0].id, label: stepLabel(step, depts), text: step.cues.map((c) => c.text).filter(Boolean).join(' / ') } });
+    const last = pos === steps.length - 1; // the show ends with its last call, once any countdown that call starts has run out
+    if (last && !timers.length) setAutoEnded(run.id);
+    save({ ...(last ? (timers.length ? { closing: true } : { ...ending(now + 1) }) : {}), ...Object.assign({}, ...timers.map((c) => count(c.secs || 0, c.number || 'Wait', step.cues[0].id))), at: place(pos), ['t:' + now]: { kind: step.kind, id: step.cues[0].id, label: stepLabel(step, depts), text: step.cues.map((c) => c.text).filter(Boolean).join(' / ') } });
   }
   function back() {
     if (!mine || !pos || run.breakAt) return;
     const lastCall = log.filter((e) => e.kind !== 'event').at(-1), before = pos > 1;
-    save({ ...Object.fromEntries(counts.filter((c) => c.from === steps[pos - 1].cues[0].id).map((c) => [c.key, null])), at: before ? place(pos - 2) : null, ...(lastCall?.label === stepLabel(steps[pos - 1], depts) ? { [lastCall.key]: null } : {}) });
+    save({ closing: null, ...Object.fromEntries(counts.filter((c) => c.from === steps[pos - 1].cues[0].id).map((c) => [c.key, null])), at: before ? place(pos - 2) : null, ...(lastCall?.label === stepLabel(steps[pos - 1], depts) ? { [lastCall.key]: null } : {}) });
   }
-  const jumpTo = (i) => save({ at: i ? place(i - 1) : null });
+  const jumpTo = (i) => save({ closing: null, at: i ? place(i - 1) : null });
   function toggleBreak() {
     const now = Date.now();
     if (run.breakAt) save({ breakAt: null, actAt: now, ['t:' + now]: { kind: 'event', event: 'resume', label: `Resumed after ${clock(now - run.breakAt)}` } });
@@ -68,7 +76,7 @@ export function Call({ store, user }) {
   }
   async function end() {
     if (!await ask({ title: 'End this run?', body: 'The timers stop and the running times are saved to the report.', action: 'End run' })) return;
-    const now = Date.now(); save({ endedAt: now, ['t:' + now]: { kind: 'event', label: 'Show ended' } }); setReport(run.id);
+    save(ending(Date.now())); setReport(run.id);
   }
   async function takeOver() { if (await ask({ title: 'Take over calling?', body: `${run.by} is calling this run. Their screen will switch to following yours once both are online.`, action: 'Take over' })) save({ device: getClientId(), by: user.name }); }
   useKeys((e) => {
@@ -102,7 +110,7 @@ export function Call({ store, user }) {
   const details = detail && steps.find((x) => x.cues.some((c) => c.id === detail)), popups = html`
     ${details && html`<${StepDetails} ...${{ store, step: details, depts, cues, scenes, hasScript: !!script, first }} onNext=${mine && steps[pos] !== details ? () => { jumpTo(steps.indexOf(details)); setDetail(null); } : null} onClose=${() => setDetail(null)} />`}
     ${comparing && html`<${CompareRuns} runs=${runs.filter((r) => r.endedAt)} title=${store.show.title} onOpen=${(id) => { setComparing(false); setReport(id); }} onClose=${() => setComparing(false)} />`}
-    ${report && store.get(report) && html`<${RunDetails} key=${report} store=${store} run=${store.get(report)} onClose=${() => setReport(null)} />`}`;
+    ${report && store.get(report) && html`<${RunDetails} key=${report} store=${store} run=${store.get(report)} onResume=${report === autoEnded && !run && store.canEdit && (() => keepGoing(report))} onClose=${() => { setReport(null); setAutoEnded(null); }} />`}`;
 
   if (!run && !(ready && store.canEdit)) {
     const problems = checkCues(cues, depts).filter((x) => !x.ignored).length;
@@ -172,7 +180,7 @@ async function deleteRun(store, r) {
   if (!await ask({ title: 'Delete this run?', body: `The report from ${day(r.startedAt)} is removed for everyone.`, action: 'Delete run' })) return false;
   store.mutate([{ id: r.id, type: 'run', deleted: true }]); toast('Run deleted. Undo brings it back.'); return true;
 }
-function RunDetails({ store, run: r, onClose }) {
+function RunDetails({ store, run: r, onResume, onClose }) {
   const phone = usePhone();
   const log = entries(r), scenes = log.filter((e) => e.kind === 'scene'), calls = log.filter((e) => e.kind === 'cue' || e.kind === 'standby'), len = sceneLengths(log, r.endedAt), s = store.show;
   const ends = (e) => scenes[scenes.indexOf(e) + 1]?.at || r.endedAt, breaks = log.filter((e) => e.event === 'break').length;
@@ -184,7 +192,7 @@ function RunDetails({ store, run: r, onClose }) {
     ${(calls.length > 0 || breaks > 0) && html`<h3>${calls.length ? 'Calls' : 'Breaks'}</h3>${table(['Time', 'Show time', calls.length ? 'Call' : '', ''], log.filter((e) => e.kind !== 'scene'), (e) => [time(e.at), clock(e.at - r.startedAt), e.label, e.text], tool)}`}`;
   const file = () => csv([[s.title, 'Performance report'], ['Date', day(r.startedAt)], ...facts, ['Notes', r.notes], [], ['Clock time', 'Show time', 'Type', 'Call', 'Description', 'Scene length'], ...log.map((e) => [time(e.at), clock(e.at - r.startedAt), { cue: 'Cue', standby: 'Standby', scene: 'Scene', timer: 'Countdown', event: '' }[e.kind], e.label, e.text, len.has(e.key) ? clock(len.get(e.key)) : ''])]);
   const paper = () => print(html`<h1>${s.title}: performance report</h1><p>${[day(r.startedAt), s.theatre, s.director && `Directed by ${s.director}`].filter(Boolean).join('. ')}</p><table class="cue-sheet facts"><tbody>${facts.map(([k, v]) => html`<tr><td><b>${k}</b></td><td>${v}</td></tr>`)}</tbody></table><h3>Notes</h3><p class="paper-notes">${store.get(r.id)?.notes || 'None.'}</p><div class="paper-tables">${body()}</div>`, false);
-  return html`<${Modal} wide title=${`Performance report, ${day(r.startedAt)}`} onClose=${onClose}><dl class="facts">${facts.map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>
+  return html`<${Modal} wide title=${`Performance report, ${day(r.startedAt)}`} onClose=${onClose}>${onResume && html`<div class="auto-end" role="status"><span>That was the last call, so the run ended.</span><button onClick=${onResume}>Keep going</button></div>`}<dl class="facts">${facts.map(([k, v]) => html`<div><dt>${k}</dt><dd>${v}</dd></div>`)}</dl>
     ${phone ? r.notes && html`<h3>Notes</h3><p class="bio">${r.notes}</p>` : html`<${Notes} value=${r.notes} disabled=${!store.canEdit} onSave=${(notes) => store.mutate([{ id: r.id, type: 'run', patch: { notes } }], { undo: false })} />`}
     <div class="report">${body(drop)}</div>
     <footer>${store.canEdit && html`<button class="danger-text" onClick=${async () => { if (await deleteRun(store, r)) onClose(); }}>Delete run</button>`}<button onClick=${() => download(`${s.title} report ${new Date(r.startedAt).toISOString().slice(0, 10)}.csv`, new Blob([file()], { type: 'text/csv' }))}>Download spreadsheet</button><button class="primary" onClick=${paper}>Print or save as PDF</button></footer><//>`;

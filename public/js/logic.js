@@ -38,7 +38,7 @@ export function suggestNumber(cues, deptId, at) {
 export function cueLabel(cue, depts) {
   if (cue.kind === 'note') return 'Blocking';
   if (cue.kind === 'scene') return cue.name;
-  if (cue.kind === 'timer') return `${cue.number || 'Wait'} ${mmss(cue.secs || 0)}`;
+  if (cue.kind === 'timer') return `${cue.number || ''} ${timeWords(cue.secs || 0)}`.trim();
   const d = depts.get(cue.dept), words = [cue.plain ? '' : d ? d.code : '?', cue.number].filter(Boolean).join(' ') || d?.name || 'Cue';
   return cue.kind === 'standby' ? `Stby ${words}` : words;
 }
@@ -118,13 +118,20 @@ export function deleteCueOps(cues, id) {
   return [{ id, type: 'cue', deleted: true }, ...(next?.joined ? [{ id: next.id, type: 'cue', patch: { joined: false } }] : [])];
 }
 
-/** Countdown times: 25 is seconds, 1:30 is minutes and seconds. Anything else typed is what it is for. */
+/** Countdown times: 25 is seconds, 1:30 is minutes and seconds, and words such as 1 minute and 20 seconds work too. Anything else typed is what it is for. */
 export const mmss = (s) => (s >= 3600 ? clock(s * 1000) : `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`);
+const UNIT = '(?:h(?:(?:ou)?rs?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)(?![a-z])', SPOKEN = new RegExp(`\\d+\\s*${UNIT}(?:[\\s,]*(?:and\\s+)?\\d+\\s*${UNIT})*`, 'i');
 export function parseTimer(text) {
-  const m = /(\d+):(\d\d)(?::(\d\d))?|(\d+)\s*(m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)?(?![\w])/i.exec(text || ''); if (!m) return null;
-  const secs = m[1] != null ? (m[3] != null ? m[1] * 3600 + m[2] * 60 + Number(m[3]) : m[1] * 60 + Number(m[2])) : m[4] * (/^m/i.test(m[5] || '') ? 60 : 1);
+  text ||= ''; const colon = /(\d+):(\d\d)(?::(\d\d))?/.exec(text), m = colon || SPOKEN.exec(text) || /\d+(?!\w)/.exec(text); if (!m) return null;
+  const secs = colon ? (m[3] != null ? m[1] * 3600 + m[2] * 60 + Number(m[3]) : m[1] * 60 + Number(m[2]))
+    : [...m[0].matchAll(/(\d+)\s*([hms]?)/gi)].reduce((n, [, x, u]) => n + x * ({ h: 3600, m: 60 }[u.toLowerCase()] || 1), 0);
   const label = (text.slice(0, m.index) + ' ' + text.slice(m.index + m[0].length)).replace(/\s+/g, ' ').trim();
   return secs > 0 && secs <= 6 * 3600 ? { secs, label: /^wait$/i.test(label) ? '' : label } : null;
+}
+/** 80 is "1 minute and 20 seconds". */
+export function timeWords(secs) {
+  const n = Math.round(secs), parts = [[Math.floor(n / 3600), 'hour'], [Math.floor(n / 60) % 60, 'minute'], [n % 60, 'second']].filter(([x]) => x).map(([x, w]) => `${x} ${w}${x === 1 ? '' : 's'}`);
+  return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0] || '0 seconds';
 }
 
 /** What a run recorded, in time order. */

@@ -78,6 +78,11 @@ alter table users add column if not exists suspend_note text;
 alter table shows add column if not exists script_token text unique;
 alter table shows add column if not exists script_cues boolean not null default true;
 create table if not exists role_templates (id text primary key, name text not null, access text not null);
+create table if not exists push_subs (
+  endpoint text primary key, user_id text not null references users(id) on delete cascade,
+  session_hash text not null references sessions(token_hash) on delete cascade,
+  p256dh text not null, auth text not null, shows boolean not null default true);
+create index if not exists push_subs_user on push_subs (user_id);
 insert into site_settings select 'owner', id from users where is_admin order by created_at limit 1 on conflict do nothing;
 `;
 
