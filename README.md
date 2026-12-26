@@ -17,7 +17,7 @@ Stage charts, a prompt script and show calling for a stage management team. It r
 - **Profiles and chat**: a picture and colour for each person, a chat for each show with people's roles, and direct messages between people who share a show. Chat needs a connection.
 - **Admin**: the first account owns the site and is its admin. Other admins can't change that account. Admins see everyone who has signed up and every show, and can change, suspend or delete accounts, open, change or delete shows, change who is on them, make other admins and post a notice. Someone suspended can still sign in, but sees only the message you wrote for them. They can't read chats they aren't part of.
 - **Scripts that already have cues**: add a PDF with labels such as “LxQ 5 ↑” or “Stby Mics 3 & 4 ↓” typed on it, and the app offers to put each one on its layer, in the call list and in scenes. PDFs over 30 MB are stored as a smaller copy.
-- **Accounts**: anyone can create one, or an admin can make the site invite only (Admin, Site). Two-step sign-in, from the profile page, adds a security key or an email code.
+- **Accounts**: anyone can create one, or an admin can make the site invite only (Admin, Site).
 - **Example show**: the site admin can offer one of their shows, from its Settings, as an example that anyone on the site can copy.
 - **Phones**: read and download the script, call the show and chat.
 - **Print and download**: the script with its cues as a PDF, charts and cue sheets, or save any of them as a PDF.
@@ -42,19 +42,8 @@ Any host that runs Node.js 22 or newer works, such as Render, Railway or Fly. A 
 | `DATABASE_URL` | PostgreSQL address. Needed on hosts without a permanent disk. |
 | `PORT` | Port to listen on. Usually set by the host; 3000 otherwise. |
 | `DATA_DIR` | Folder for the built-in database, used only when `DATABASE_URL` is not set. |
-| `BREVO_API_KEY`, `MAIL_FROM` | Turn on email codes. See below. |
-| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_VERIFY_SID` | Optional. Turn on text codes, which cost money and stay hidden without these. See below. |
 
 Offline mode needs an `https://` address, which these hosts provide.
-
-## Email and text codes for two-step sign-in
-
-Security keys work with no setup. Codes need a service to send them. Put these settings on your host, never in the repository. Admin, Site shows which are connected.
-
-- **Email**: make a [Brevo](https://www.brevo.com) account and verify the address you'll send from. Set `BREVO_API_KEY` to an API key, and `MAIL_FROM` to that address, such as `Our Theatre <sm@example.com>`.
-- **Text messages** (optional, paid): make a [Twilio](https://www.twilio.com) account and a Verify service in it. Set the account SID, the auth token, and the service's SID, which starts with `VA`. Twilio charges for each text, and a trial account only texts numbers you have verified.
-
-A security key belongs to the site's address. If you move the site to a new address, people add their keys again there; recovery codes and other methods keep working.
 
 ## Run it on your own computer
 
@@ -75,11 +64,9 @@ The Files tab needs a connection to upload and open files. Files are stored in t
 
 ## Forgotten passwords
 
-The site admin can make a reset link on the Admin page, and turn off two-step sign-in for someone who lost their key or phone. If the admin is locked out, run this where the app's `DATABASE_URL` is set:
+The site admin can make a reset link on the Admin page. If the admin is locked out, run this where the app's `DATABASE_URL` is set:
 
     npm run reset-password -- someone@example.com
-
-Add `two-step-off` at the end if they have lost their second step too.
 
 ## Tests
 

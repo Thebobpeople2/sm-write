@@ -75,19 +75,9 @@ create table if not exists unlocks (
   foreign key (show_id, item_id) references locks(show_id, item_id) on delete cascade);
 alter table files alter column bytes set storage external;
 alter table users add column if not exists suspend_note text;
-alter table sessions add column if not exists confirmed_at timestamptz default now();
 alter table shows add column if not exists script_token text unique;
 alter table shows add column if not exists script_cues boolean not null default true;
 create table if not exists role_templates (id text primary key, name text not null, access text not null);
-create table if not exists factors (
-  id text primary key, user_id text not null references users(id) on delete cascade,
-  kind text not null, label text, data jsonb not null default '{}'::jsonb, created_at timestamptz not null default now());
-create index if not exists factors_user on factors (user_id);
-create table if not exists recovery_codes (
-  user_id text not null references users(id) on delete cascade, code_hash text not null, primary key (user_id, code_hash));
-create table if not exists login_steps (
-  token_hash text primary key, user_id text not null references users(id) on delete cascade, purpose text not null,
-  kind text, target text, code_hash text, challenge text, tries integer not null default 0, sent_at timestamptz, expires_at timestamptz not null);
 insert into site_settings select 'owner', id from users where is_admin order by created_at limit 1 on conflict do nothing;
 `;
 

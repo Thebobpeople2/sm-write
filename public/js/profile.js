@@ -1,7 +1,6 @@
 import { html, useState, useEffect, Modal, toast } from './ui.js';
 import { api } from './store.js';
 import { pickImage } from './image.js';
-import { TwoStep } from './twostep.js';
 import { initials, COLORS } from './logic.js';
 
 export const dmWith = (me, other) => '#/chat/' + encodeURIComponent('dm:' + [me, other].sort().join(':'));
@@ -40,5 +39,5 @@ export function ProfilePage({ user, onUser, signOut }) {
       <button class="primary" disabled=${busy}>Save profile</button></form>
     <section><h2>Sign-in</h2><p class="hint">You sign in as ${user.email}.</p>
       <form onSubmit=${password}><div class="row2"><label class="field"><span>Current password</span><input type="password" required autocomplete="current-password" value=${pw.current} onInput=${(e) => setPw({ ...pw, current: e.target.value })} /></label><label class="field"><span>New password (at least 8 characters)</span><input type="password" required minlength="8" autocomplete="new-password" value=${pw.password} onInput=${(e) => setPw({ ...pw, password: e.target.value })} /></label></div>
-      <div class="row"><button disabled=${busy}>Change password</button><button type="button" class="danger-text" onClick=${signOut}>Sign out</button></div></form></section><${TwoStep} /></main>`;
+      <div class="row"><button disabled=${busy}>Change password</button><button type="button" class="danger-text" onClick=${signOut}>Sign out</button></div></form></section></main>`;
 }

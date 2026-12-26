@@ -2,13 +2,11 @@ import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { openDb } from '../server/db.js';
 import { createApp } from '../server/app.js';
-import { codeSenders } from '../server/codes.js';
-import { createServer } from 'node:http';
 
-let db, srv, base; const mail = [], texts = [];
+let db, srv, base;
 before(async () => {
   db = await openDb({ dir: 'memory://', url: process.env.TEST_DATABASE_URL || '' });
-  srv = createApp(db, { senders: { email: { send: async (to, code) => { mail.push([to, code]); return true; } }, sms: { send: async (to) => { texts.push(to); return to !== '+19995550000'; }, check: async (to, code) => code === '246810' } } }).listen(0);
+  srv = createApp(db).listen(0);
   await new Promise((r) => srv.once('listening', r));
   base = `http://127.0.0.1:${srv.address().port}/api`;
 });
@@ -250,14 +248,14 @@ test('a site admin runs every show and account, and nobody else can', async () =
   assert.equal((await owner('PUT', `/admin/users/${benId}`, { suspended: true, suspendNote: 'See me first.' })).status, 200);
   const shut = await ben('GET', '/shows'); assert.equal(shut.status, 403); assert.equal(shut.body.held.message, 'See me first.');
   const again = await ben('POST', '/login', acct('ben')); assert.equal(again.status, 200); assert.ok(!again.body.user); assert.equal(again.body.held.message, 'See me first.'); assert.equal((await ben('GET', '/me')).body.user, null);
-  for (const [m, u] of [['GET', '/chat'], ['GET', '/shows/ad/members'], ['POST', '/shows'], ['PUT', '/me/profile'], ['GET', '/me/two-step'], ['POST', '/invite/x'], ['POST', '/signup']]) assert.equal((await ben(m, u, m === 'GET' ? undefined : {})).status, 403, u);
+  for (const [m, u] of [['GET', '/chat'], ['GET', '/shows/ad/members'], ['POST', '/shows'], ['PUT', '/me/profile'], ['POST', '/invite/x'], ['POST', '/signup']]) assert.equal((await ben(m, u, m === 'GET' ? undefined : {})).status, 403, u);
   await owner('PUT', `/admin/users/${benId}`, { suspendNote: 'Changed.' }); assert.equal((await ben('GET', '/me')).body.held.message, 'Changed.');
   await owner('PUT', `/admin/users/${benId}`, { suspended: false }); assert.equal((await ben('POST', '/login', acct('ben'))).status, 200);
   assert.equal((await owner('PUT', `/admin/users/${benId}`, { email: 'ann@example.com' })).status, 409); assert.equal((await owner('PUT', `/admin/users/${benId}`, { name: 'Benny', email: 'BEN2@example.com' })).status, 200); assert.equal((await ben('GET', '/me')).body.user.email, 'ben2@example.com');
   assert.equal((await owner('PUT', `/admin/users/${me}`, { isAdmin: false })).status, 400); assert.equal((await owner('PUT', `/admin/users/${me}`, { suspended: true })).status, 400); assert.equal((await owner('DELETE', `/admin/users/${me}`)).status, 400);
   await owner('PUT', `/admin/users/${benId}`, { isAdmin: true }); assert.equal((await ben('GET', '/admin')).status, 200);
   // Another admin can't take over the owner's account.
-  for (const [m, u, b] of [['PUT', '', { isAdmin: false }], ['PUT', '', { suspended: true }], ['PUT', '', { email: 'x@example.com' }], ['DELETE', ''], ['POST', '/sign-out'], ['POST', '/two-step-off']]) assert.equal((await ben(m, `/admin/users/${me}${u}`, b)).status, 403, m + u);
+  for (const [m, u, b] of [['PUT', '', { isAdmin: false }], ['PUT', '', { suspended: true }], ['PUT', '', { email: 'x@example.com' }], ['DELETE', ''], ['POST', '/sign-out']]) assert.equal((await ben(m, `/admin/users/${me}${u}`, b)).status, 403, m + u);
   assert.equal((await ben('POST', `/users/${me}/reset-link`)).status, 403);
   await owner('PUT', `/admin/users/${benId}`, { isAdmin: false }); assert.equal((await ben('GET', '/admin')).status, 403);
   // Deleting the only owner hands the show to the admin.
@@ -298,40 +296,4 @@ test('the script link gives the script and nothing else', async () => {
   const files = (await owner('POST', S + '/share', { on: true })).body.token; assert.equal((await stranger('GET', '/public-script/' + files)).status, 404); assert.equal((await stranger('GET', '/public/' + files)).status, 200); assert.ok(!JSON.stringify((await stranger('GET', '/public/' + files)).body).includes('pdf1'));
   await owner('PUT', S + '/share', { cues: false }); const bare = (await stranger('GET', P)).body; assert.deepEqual([bare.cues, bare.marks, bare.scenes, bare.depts], [[], [], [], []]);
   await owner('POST', S + '/share', { on: false, kind: 'script' }); assert.equal((await stranger('GET', P)).status, 404); assert.equal((await stranger('GET', P + '/file')).status, 404); assert.equal((await stranger('GET', '/public/' + files)).status, 200); await owner('DELETE', S);
-});
-
-test('two-step sign-in: codes, recovery codes, and no way round it', async () => {
-  const c = client(), me = acct('tess'); await c('POST', '/signup', me); const id = (await c('GET', '/me')).body.user.id;
-  const add = async (kind, extra, code) => { const s = await c('POST', '/me/two-step/start', { kind, ...extra }); assert.equal(s.status, 200, JSON.stringify(s.body)); return c('POST', '/me/two-step/finish', { token: s.body.token, code: code ?? mail.at(-1)[1] }); };
-  // An old session has to type the password again.
-  await db.q("update sessions set confirmed_at = now() - interval '1 hour' where user_id=$1", [id]); const no = await c('POST', '/me/two-step/start', { kind: 'email' }); assert.equal(no.status, 403); assert.equal(no.body.code, 'confirm');
-  assert.equal((await c('POST', '/me/confirm', { password: 'wrong' })).status, 400); assert.equal((await c('POST', '/me/confirm', { password: me.password })).status, 200);
-  assert.equal((await add('email', {}, '000')).status, 400); const { codes } = (await add('email')).body; assert.equal(codes.length, 8); assert.equal(mail.at(-1)[0], 'tess@example.com');
-  assert.equal((await c('POST', '/me/two-step/start', { kind: 'sms', phone: '12' })).status, 400); assert.equal((await c('POST', '/me/two-step/start', { kind: 'sms', phone: '+1 999 555 0000' })).status, 502);
-  assert.equal((await add('sms', { phone: '(212) 555-0142' }, '246810')).body.codes, null); assert.equal(texts.at(-1), '+12125550142');
-  const d = client(), login = async () => (await d('POST', '/login', me)).body.twoStep; let s = await login();
-  assert.deepEqual(s.methods, [{ kind: 'email', to: 't•••@example.com' }, { kind: 'sms', to: '••• 0142' }]); assert.equal((await d('GET', '/me')).body.user, null); assert.equal((await d('GET', '/shows')).status, 401);
-  assert.equal((await d('POST', '/login/step', { token: s.token, kind: 'email', code: '123456' })).status, 401); // nothing was sent yet
-  await d('POST', '/login/send', { token: s.token, kind: 'email' }); assert.equal((await d('POST', '/login/send', { token: s.token, kind: 'email' })).status, 429); const good = mail.at(-1)[1];
-  assert.equal((await d('POST', '/login/step', { token: s.token, kind: 'sms', code: '246810' })).status, 401); assert.equal((await d('POST', '/me/two-step/finish', { token: s.token, code: good })).status, 401);
-  assert.equal((await d('POST', '/login/step', { token: s.token, kind: 'email', code: good })).body.user.name, 'tess'); assert.equal((await d('GET', '/shows')).status, 200);
-  assert.equal((await client()('POST', '/login/step', { token: s.token, kind: 'email', code: good })).status, 401); // used up
-  const take = async (kind, code) => (await d('POST', '/login/step', { token: s.token, kind, code })).status;
-  await d('POST', '/logout'); s = await login(); assert.equal(await take('recovery', codes[0].toUpperCase()), 200); s = await login(); assert.equal(await take('recovery', codes[0]), 401);
-  await db.q("update login_steps set expires_at = now() - interval '1 second'"); assert.equal(await take('recovery', codes[1]), 401);
-  // Too many wrong codes ends it, even with the right one.
-  s = await login(); await d('POST', '/login/send', { token: s.token, kind: 'sms' }); for (let i = 0; i < 6; i++) assert.equal(await take('sms', '111111'), 401); assert.equal(await take('sms', '246810'), 401);
-  // A reset link still needs the second step.
-  const link = (await owner('POST', `/users/${id}/reset-link`)).body.token; const viaReset = await client()('POST', '/reset/' + link, { password: 'brand new pass' }); assert.equal(viaReset.status, 200); assert.ok(viaReset.body.twoStep); assert.ok(!viaReset.body.user);
-  assert.ok((await owner('GET', '/admin')).body.users.find((u) => u.id === id).twoStep); assert.ok(!JSON.stringify((await owner('GET', '/admin')).body).includes('555'));
-  await owner('POST', `/admin/users/${id}/two-step-off`); assert.equal((await d('POST', '/login', { ...me, password: 'brand new pass' })).body.user.name, 'tess'); assert.equal((await db.q('select * from recovery_codes where user_id=$1', [id])).length, 0);
-});
-
-test('codes go out through the email and text services', async () => {
-  const seen = [], web = createServer((q, r) => { let b = ''; q.on('data', (x) => { b += x; }).on('end', () => { seen.push([q.url, q.headers, b]); r.setHeader('content-type', 'application/json'); r.statusCode = /bad/.test(b) ? 400 : 201; r.end(JSON.stringify({ status: /Code=1234/.test(b) ? 'approved' : 'pending' })); }); }).listen(0); await new Promise((r) => web.once('listening', r)); const at = 'http://127.0.0.1:' + web.address().port;
-  assert.deepEqual(Object.keys(codeSenders({ BREVO_API_KEY: 'k' })), []);
-  const s = codeSenders({ BREVO_API_KEY: 'k', MAIL_FROM: 'Our SM <sm@example.com>', BREVO_URL: at, TWILIO_ACCOUNT_SID: 'AC1', TWILIO_AUTH_TOKEN: 't', TWILIO_VERIFY_SID: 'VA1', TWILIO_URL: at });
-  assert.equal(await s.email.send('a@example.com', '123456'), true); assert.equal(await s.email.send('bad@example.com', '1'), false); assert.equal(seen[0][0], '/v3/smtp/email'); assert.equal(seen[0][1]['api-key'], 'k'); const m = JSON.parse(seen[0][2]); assert.deepEqual(m.sender, { name: 'Our SM', email: 'sm@example.com' }); assert.match(m.textContent, /123456/);
-  assert.equal(await s.sms.send('+12125550142'), true); assert.equal(seen[2][0], '/v2/Services/VA1/Verifications'); assert.equal(seen[2][2], 'To=%2B12125550142&Channel=sms'); assert.equal(await s.sms.check('+12125550142', '1234'), true); assert.equal(await s.sms.check('+12125550142', '9'), false);
-  web.closeAllConnections(); web.close(); assert.equal(await s.sms.send('+12125550142'), false);
 });

@@ -4,8 +4,6 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hashPassword, checkPassword, newToken, hashToken, newId } from './auth.js';
-import { twoStep } from './twostep.js';
-import { codeSenders } from './codes.js';
 import { byOrder } from '../public/js/logic.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -59,7 +57,7 @@ function throttle(key, max = 10) {
   a.n++;
 }
 
-export function createApp(db, { senders = codeSenders() } = {}) {
+export function createApp(db) {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -91,7 +89,7 @@ export function createApp(db, { senders = codeSenders() } = {}) {
       // Someone suspended stays signed in, but all they get is the reason.
       if (req.user?.suspended) {
         req.held = held(req.user); req.user = undefined;
-        need((req.method === 'GET' && req.path === '/me') || /^\/(logout|login|login\/.*|public\/.*|public-script\/.*)$/.test(req.path), 403, 'This account is suspended.', { held: req.held });
+        need((req.method === 'GET' && req.path === '/me') || /^\/(logout|login|public\/.*|public-script\/.*)$/.test(req.path), 403, 'This account is suspended.', { held: req.held });
       }
     }
     next();
@@ -162,7 +160,6 @@ export function createApp(db, { senders = codeSenders() } = {}) {
     need(u, 409, 'That email already has an account. Sign in instead.');
     await startSession(req, res, u.id); res.json(welcome(u));
   });
-  const { finishLogin, clear: clearTwoStep } = twoStep({ db, api, auth, need, throttle, forget: (k) => attempts.delete(k), startSession, welcome, senders });
   const DUMMY = hashPassword('not a real password');
   api.post('/login', async (req, res) => {
     const email = String(req.body?.email || '').trim().toLowerCase(), key = `${req.ip}|${email}`;
@@ -171,7 +168,7 @@ export function createApp(db, { senders = codeSenders() } = {}) {
     const ok = await checkPassword(String(req.body?.password || '').slice(0, 200), u ? u.password : await DUMMY);
     need(u && ok, 401, "That email and password don't match.");
     attempts.delete(key);
-    await finishLogin(req, res, u);
+    await startSession(req, res, u.id); res.json(welcome(u));
   });
   api.post('/logout', async (req, res) => {
     if (req.tokenHash) await db.q('delete from sessions where token_hash=$1', [req.tokenHash]);
@@ -218,7 +215,7 @@ export function createApp(db, { senders = codeSenders() } = {}) {
       await q("delete from tokens where user_id=$1 and kind='reset'", [t.user_id]);
       return t.user_id;
     });
-    await finishLogin(req, res, (await db.q('select * from users where id=$1', [uid]))[0]);
+    await startSession(req, res, uid); res.json(welcome((await db.q('select * from users where id=$1', [uid]))[0]));
   });
   api.post('/users/:uid/reset-link', auth, async (req, res) => {
     need(req.user.is_admin, 403, 'Only the site admin can reset passwords.');
@@ -417,7 +414,7 @@ export function createApp(db, { senders = codeSenders() } = {}) {
   api.delete('/admin/role-templates/:rid', admin, async (req, res) => { await db.q('delete from role_templates where id=$1', [req.params.rid]); res.json({ ok: true }); });
   api.get('/admin', admin, async (req, res) => {
     const [users, shows, members, log, [{ size }], [{ value: notice } = {}]] = [
-      await db.q('select id, name, email, profile, is_admin "isAdmin", suspended, suspend_note "suspendNote", exists (select 1 from factors f where f.user_id=users.id) "twoStep", created_at "joined", last_seen "seen" from users order by created_at'),
+      await db.q('select id, name, email, profile, is_admin "isAdmin", suspended, suspend_note "suspendNote", created_at "joined", last_seen "seen" from users order by created_at'),
       await db.q(`select s.id, s.title, s.created_at "made", (select count(*)::int from records r where r.show_id=s.id and r.type='cue' and not r.deleted) cues,
         (select coalesce(sum(octet_length(f.bytes)),0)::float8 from files f where f.show_id=s.id) bytes from shows s order by s.created_at desc`),
       await db.q('select show_id "showId", user_id "userId", role from members'),
@@ -425,7 +422,7 @@ export function createApp(db, { senders = codeSenders() } = {}) {
       await db.q('select pg_database_size(current_database())::float8 size'),
       await db.q("select value from site_settings where key='notice'")];
     const top = await siteOwner();
-    res.json({ users: users.map((u) => ({ ...u, site: u.id === top ? SITE_ROLES : [] })), shows, members, log, size, notice: notice || '', signup: await signupOpen(), codes: { email: !!senders.email, sms: !!senders.sms } });
+    res.json({ users: users.map((u) => ({ ...u, site: u.id === top ? SITE_ROLES : [] })), shows, members, log, size, notice: notice || '', signup: await signupOpen() });
   });
   api.put('/admin/users/:uid', admin, async (req, res) => {
     const uid = req.params.uid, b = req.body || {}; await notOwner(req, uid);
@@ -445,10 +442,6 @@ export function createApp(db, { senders = codeSenders() } = {}) {
   api.post('/admin/users/:uid/sign-out', admin, async (req, res) => {
     const u = await person(db.q, req.params.uid); await notOwner(req, u.id); await db.q('delete from sessions where user_id=$1 and token_hash<>$2', [u.id, req.tokenHash]);
     await note(req, `Signed ${u.name} out everywhere`); res.json({ ok: true });
-  });
-  api.post('/admin/users/:uid/two-step-off', admin, async (req, res) => {
-    const u = await person(db.q, req.params.uid); await notOwner(req, u.id); await clearTwoStep(u.id);
-    await note(req, `Turned off two-step sign-in for ${u.name}`); res.json({ ok: true });
   });
   api.delete('/admin/users/:uid', admin, async (req, res) => {
     const uid = req.params.uid; need(uid !== req.user.id, 400, "You can't delete your own account here."); await notOwner(req, uid);

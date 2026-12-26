@@ -10,7 +10,6 @@ import { ShowSettings, Poster, runDates } from './settings.js';
 import { Avatar, ProfilePage, applyColor } from './profile.js';
 import { AdminPage, DEFAULT_HOLD } from './admin.js';
 import { PublicScript } from './readscript.js';
-import { SecondStep } from './twostep.js';
 import { ChatLink, ChatPage, resetChat } from './chat.js';
 import { PrintDialog } from './print.js';
 import { sampleOps } from './sample.js';
@@ -25,17 +24,15 @@ function useRoute() {
 }
 
 function Account({ mode, onDone, token, invite, onSwitch, onMode, signup }) {
-  const [f, setF] = useState({ email: '', name: '', password: '' }), [err, setErr] = useState(''), [busy, setBusy] = useState(false), [step, setStep] = useState(null);
+  const [f, setF] = useState({ email: '', name: '', password: '' }), [err, setErr] = useState(''), [busy, setBusy] = useState(false);
   const make = mode === 'setup' || mode === 'join' || mode === 'signup', input = (k, label, type, auto) => html`<label class="field"><span>${label}</span><input required type=${type} autocomplete=${auto} minlength=${k === 'password' && mode !== 'login' ? 8 : undefined} value=${f[k]} onInput=${(e) => setF({ ...f, [k]: e.target.value })} /></label>`;
   async function submit(e) {
     e.preventDefault(); setBusy(true); setErr('');
     try {
       const url = { setup: '/setup', login: '/login', signup: '/signup', join: '/invite/' + token, reset: '/reset/' + token }[mode];
-      const r = await api('POST', url, f);
-      if (r.twoStep) { setStep(r.twoStep); setBusy(false); } else await onDone(r);
+      await onDone(await api('POST', url, f));
     } catch (x) { setErr(x.message); setBusy(false); }
   }
-  if (step) return html`<${SecondStep} step=${step} onDone=${onDone} onCancel=${() => { setStep(null); if (mode === 'reset') location.hash = '/'; }} />`;
   return html`<main class="door"><form onSubmit=${submit}><img src="/icon.svg" alt="" width="44" height="44" />
     <h1>${{ setup: 'Set up SM Write', login: 'SM Write', signup: 'Create an account', join: `Join ${invite?.title}`, reset: 'Choose a new password' }[mode]}</h1>
     <p>${{ setup: 'You are the first person here, so this account owns the site and is its admin.', login: 'Sign in to open your shows.', signup: 'Start your own shows, or join one with an invite link.', join: `You've been invited as ${invite?.role === 'editor' ? 'an editor' : 'a viewer'}. Create an account to continue.`, reset: 'You will be signed in with it straight away.' }[mode]}</p>
