@@ -260,6 +260,10 @@ test('a site admin runs every show and account, and nobody else can', async () =
   // Another admin can't take over the owner's account.
   for (const [m, u, b] of [['PUT', '', { isAdmin: false }], ['PUT', '', { suspended: true }], ['PUT', '', { email: 'x@example.com' }], ['DELETE', ''], ['POST', '/sign-out']]) assert.equal((await ben(m, `/admin/users/${me}${u}`, b)).status, 403, m + u);
   assert.equal((await ben('POST', `/users/${me}/reset-link`)).status, 403);
+  // Nor change what the owner is on a show, even one the admin owns. Admins can do the rest, including making admins.
+  assert.equal((await ben('PUT', `/admin/shows/ad/people/${me}`, { role: 'viewer' })).status, 403); assert.equal((await ben('PUT', `/shows/ad/members/${me}`, { role: 'viewer' })).status, 403); assert.equal((await ben('DELETE', `/shows/ad/members/${me}`)).status, 403);
+  assert.equal((await ben('PUT', `/admin/users/${annId}`, { isAdmin: true })).status, 200); assert.equal((await owner('PUT', `/admin/users/${me}`, { isAdmin: false })).status, 400); await ben('PUT', `/admin/users/${annId}`, { isAdmin: false });
+  d = (await ben('GET', '/admin')).body; assert.deepEqual(d.users.filter((u) => u.isOwner).map((u) => u.id), [me]);
   await owner('PUT', `/admin/users/${benId}`, { isAdmin: false }); assert.equal((await ben('GET', '/admin')).status, 403);
   // Deleting the only owner hands the show to the admin.
   assert.equal((await owner('DELETE', `/admin/users/${annId}`)).body.kept, 1); assert.equal((await ann('GET', '/shows')).status, 401); assert.equal((await owner('GET', '/shows')).body.shows.find((s) => s.id === 'hers').role, 'owner');
@@ -320,4 +324,19 @@ test('notifications go to the right people, and only while they are signed in', 
   await bo('POST', '/logout'); assert.deepEqual(await say(owner, dm, 'out'), []);
   await amy('POST', '/push', at('gone')); await say(owner, 'show:pn', 'a'); assert.equal((await db.q('select 1 from push_subs where user_id=$1', [amyId])).length, 0 + (await db.q("select 1 from push_subs where endpoint like '%/gone'")).length);
   await owner('DELETE', '/shows/pn'); await owner('POST', '/push/off', at('own'));
+});
+
+test('someone suspended can appeal once, and only the owner answers', async () => {
+  const c = client(), id = (await c('POST', '/signup', acct('sus'))).body.user.id, x = client(), adminId = (await x('POST', '/signup', acct('adm'))).body.user.id, me = (await owner('GET', '/me')).body.user.id, dm = 'dm:' + [id, me].sort().join(':'); await owner('PUT', `/admin/users/${adminId}`, { isAdmin: true });
+  assert.equal((await c('POST', '/appeal', { body: 'x' })).status, 400); assert.equal((await client()('POST', '/appeal', { body: 'x' })).status, 400);
+  await x('PUT', `/admin/users/${id}`, { suspended: true, suspendNote: 'Why' }); assert.equal((await c('GET', '/me')).body.held.appeal, null); assert.equal((await c('POST', '/appeal', { body: ' ' })).status, 400);
+  assert.equal((await c('POST', '/appeal', { body: 'Sorry' })).body.held.appeal, 'pending'); assert.equal((await c('POST', '/appeal', { body: 'Again' })).status, 409); assert.equal((await c('GET', '/chat')).status, 403);
+  const msg = async () => (await owner('GET', '/chat/messages?channel=' + dm)).body.messages.at(-1); let m = await msg(); assert.deepEqual([m.body, m.appeal], ['Sorry', 'pending']); assert.ok((await owner('GET', '/chat')).body.channels.some((ch) => ch.id === dm && ch.unread === 1));
+  assert.equal((await x('GET', '/admin')).body.users.find((u) => u.id === id).appeal, 'pending'); assert.equal((await x('POST', '/appeals/' + m.id, { approve: true })).status, 403); assert.equal((await c('POST', '/appeals/' + m.id, { approve: true })).status, 403);
+  assert.equal((await owner('POST', '/appeals/' + m.id, { approve: false })).status, 200); assert.equal((await c('GET', '/me')).body.held.appeal, 'rejected'); assert.equal((await c('POST', '/appeal', { body: 'Again' })).status, 409); assert.equal((await owner('POST', '/appeals/' + m.id, { approve: true })).status, 409);
+  await owner('PUT', `/admin/users/${id}`, { suspendNote: 'Still' }); assert.equal((await c('GET', '/me')).body.held.appeal, 'rejected'); // new words are not a new suspension
+  await owner('PUT', `/admin/users/${id}`, { suspended: false }); assert.equal((await c('GET', '/shows')).status, 200); await new Promise((r) => setTimeout(r, 20)); await owner('PUT', `/admin/users/${id}`, { suspended: true });
+  assert.equal((await c('POST', '/appeal', { body: 'Second time' })).status, 200); m = await msg(); assert.equal((await owner('POST', '/appeals/' + m.id, { approve: true })).status, 200); assert.equal((await c('GET', '/me')).body.user.id, id); assert.equal((await msg()).appeal, 'approved');
+  assert.equal((await owner('POST', '/chat/messages', { id: 'ap1', channel: dm, body: 'Welcome back' })).status, 200); assert.equal((await c('POST', '/chat/messages', { id: 'ap2', channel: dm, body: 'Thanks' })).status, 200); assert.equal((await c('POST', '/chat/messages', { id: 'ap3', channel: 'dm:' + [id, adminId].sort().join(':'), body: 'hi' })).status, 403);
+  await owner('DELETE', `/admin/users/${id}`); await owner('DELETE', `/admin/users/${adminId}`);
 });

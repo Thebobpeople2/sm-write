@@ -29,7 +29,7 @@ const key = (t) => `${t.d}:${t.n ?? 'w:' + t.w}`, say = (list) => [...new Set(li
 export function checkCues(cues, depts) {
   const names = new Map(), issues = [], add = (c, rule, msg) => { const had = issues.find((x) => x.id === c.id && x.rule === rule); if (had) had.msg += ' ' + msg; else issues.push({ id: c.id, rule, msg }); }, byId = new Map(cues.map((c) => [c.id, c]));
   for (const d of depts.values()) for (const n of [d.name, d.code]) if (n && /^[A-Za-z]+$/.test(n)) { const l = n.toLowerCase(); for (const v of [l, l.replace(/s$/, ''), l.replace(/^(lx|sq|rail|fly)q$/, '$1')]) names.set(v, d.id); }
-  const called = cues.filter((c) => c.kind === 'cue' || c.kind === 'standby'), has = new Map();
+  const called = cues.filter((c) => (c.kind === 'cue' || c.kind === 'standby') && !(c.plain && !c.page)), has = new Map();
   for (const c of called) has.set(c.id, [...tokens(c.number, c.dept, names), ...(c.kind === 'standby' ? tokens(c.text, c.dept, names, true) : [])]);
   // A layer that never uses standbys isn't told off for it.
   const standsBy = new Set(called.filter((c) => c.kind === 'standby').flatMap((c) => has.get(c.id).map((t) => t.d)));

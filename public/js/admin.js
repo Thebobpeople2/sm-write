@@ -1,51 +1,58 @@
 // The site admin's page: everyone who has signed up, every show, and the site itself.
 import { html, useState, useEffect, Modal, Field, ask, toast, download } from './ui.js';
 import { api, openAsAdmin, forgetShow } from './store.js';
-import { Avatar } from './profile.js';
+import { Avatar, dmWith } from './profile.js';
 import { ROLE, LinkBox, RoleBox } from './team.js';
 import { csv } from './logic.js';
 
-export const DEFAULT_HOLD = 'Your account has been suspended. Contact the site admin if you think this is a mistake.';
+export const DEFAULT_HOLD = 'Your account has been suspended. If you think this is a mistake, you can appeal below.';
 const date = (t) => (t ? new Date(t).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) : ''), num = (n, w) => `${n} ${n === 1 ? w : w === 'person' ? 'people' : w + 's'}`;
 const ROLE_CAN = { viewer: 'View only', editor: 'Can edit' };
 const ago = (t) => { if (!t) return 'Not seen yet'; const m = (Date.now() - new Date(t)) / 60000; return m < 10 ? 'Here now' : m < 60 ? `${Math.round(m)} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `Last here ${date(t)}`; };
 const mb = (b) => (b < 1e5 ? 'under 0.1 MB' : `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB`);
 
-export function AdminPage({ user, go, start }) {
-  const [d, setD] = useState(null), [err, setErr] = useState(''), [tab, setTab] = useState(start === 'roles' ? 'roles' : 'people'), [q, setQ] = useState(''), [who, setWho] = useState(null), [show, setShow] = useState(null);
+const TABS = [['people', 'People'], ['shows', 'Shows'], ['roles', 'Role templates'], ['site', 'Site settings']];
+const standing = (u) => (u.isOwner ? 'Site owner' : u.isAdmin ? 'Site admin' : '');
+
+export function AdminPage({ user, go, at }) {
+  const tab = TABS.some(([k]) => k === at) ? at : 'people', [d, setD] = useState(null), [err, setErr] = useState(''), [q, setQ] = useState(''), [who, setWho] = useState(null), [show, setShow] = useState(null);
   const load = () => api('GET', '/admin').then((r) => { setD(r); setErr(''); }).catch((e) => setErr(e.message));
-  useEffect(() => { load(); }, []);
+  useEffect(() => { load(); }, []); useEffect(() => { setQ(''); setWho(null); setShow(null); }, [tab]);
   const act = async (f, done) => { try { await f(); await load(); if (done) toast(done); return true; } catch (e) { toast(e.message); return false; } };
-  if (!d) return html`<main class="page-body"><h1>Admin</h1><p>${err || 'Opening…'}</p></main>`;
+  const top = html`<h1>Admin panel</h1><nav class="tabs" aria-label="Admin panel">${TABS.map(([k, l]) => html`<a href=${'#/admin/' + k} aria-current=${tab === k ? 'page' : undefined}>${l}</a>`)}</nav>`;
+  if (!d) return html`<main class="page-body admin">${top}${tab === 'roles' ? html`<${Templates} />` : html`<p class="hint">${err || 'Opening…'}</p>`}</main>`;
   const has = (...t) => t.join(' ').toLowerCase().includes(q.trim().toLowerCase()), name = (id) => d.users.find((u) => u.id === id)?.name, on = (id) => d.members.filter((m) => m.showId === id), of = (id) => d.members.filter((m) => m.userId === id);
   const people = d.users.filter((u) => has(u.name, u.email)), shows = d.shows.filter((s) => has(s.title, ...on(s.id).map((m) => name(m.userId))));
   const open = async (s, tab = 'script') => { try { await openAsAdmin(s); go(`/show/${s.id}/${tab}`); } catch (e) { toast(e.message); } };
   const kill = async (s) => { if (await ask({ title: `Delete ${s.title}?`, body: 'This deletes the script, cues, charts, files, chat, reports and backups for everyone. It cannot be undone.', action: 'Delete show' }) && await act(() => api('DELETE', `/shows/${s.id}`), `${s.title} deleted.`)) { setShow(null); await forgetShow(s.id).catch(() => {}); } };
-  const list = () => download('People.csv', new Blob([csv([['Name', 'Email', 'Joined', 'Last here', 'Admin', 'Suspended', 'Shows'], ...d.users.map((u) => [u.name, u.email, date(u.joined), date(u.seen), u.isAdmin ? 'Yes' : '', u.suspended ? 'Yes' : '', of(u.id).map((m) => d.shows.find((s) => s.id === m.showId)?.title).join('; ')])])], { type: 'text/csv' }));
-  const person = who && d.users.find((u) => u.id === who), one = show && d.shows.find((s) => s.id === show);
-  return html`<main class="page-body admin"><h1>Admin</h1><p class="hint">Only site admins see this page. ${num(d.users.length, 'person')}, ${num(d.shows.length, 'show')}.</p>
-    <div class="admin-head"><div class="seg" role="group" aria-label="Admin pages">${[['people', 'People'], ['shows', 'Shows'], ['roles', 'Roles'], ['site', 'Site']].map(([k, l]) => html`<button aria-pressed=${tab === k} onClick=${() => { setTab(k); setQ(''); }}>${l}</button>`)}</div>
-      ${(tab === 'people' || tab === 'shows') && html`<input type="search" aria-label=${`Search ${tab}`} placeholder=${`Search ${tab}`} value=${q} onInput=${(e) => setQ(e.target.value)} />`}${tab === 'people' && html`<button onClick=${list}>Download list</button>`}</div>
-    ${tab === 'people' && html`<ul class="people">${people.map((u) => html`<li key=${u.id}><button class="ghost who" onClick=${() => setWho(u.id)}><${Avatar} person=${u} size=${40} /><span><b>${u.name}${u.id === user.id ? ' (you)' : ''}</b><small>${u.email}</small><small>Joined ${date(u.joined)}, ${num(of(u.id).length, 'show')}</small></span></button>${u.site.length ? u.site.map((x) => html`<span class="tag">${x}</span>`) : u.isAdmin && html`<span class="tag">Admin</span>`}${u.suspended ? html`<span class="tag warn">Suspended</span>` : html`<small class="seen">${ago(u.seen)}</small>`}<button onClick=${() => setWho(u.id)} aria-label=${`Manage ${u.name}`}>Manage</button></li>`)}</ul>`}
-    ${tab === 'shows' && html`<ul class="people">${shows.map((s) => { const m = on(s.id), owners = m.filter((x) => x.role === 'owner').map((x) => name(x.userId)); return html`<li key=${s.id}><span class="who"><span><b>${s.title}</b><small>${owners.length ? `Owned by ${owners.join(', ')}` : 'No owner'}</small><small>${num(m.length, 'person')}, ${num(s.cues, 'cue')}, ${mb(s.bytes)} of files, made ${date(s.made)}</small></span></span><button aria-label=${`Open ${s.title}`} onClick=${() => open(s)}>Open</button><button aria-label=${`Manage ${s.title}`} onClick=${() => setShow(s.id)}>Manage</button></li>`; })}</ul>`}
+  const list = () => download('People.csv', new Blob([csv([['Name', 'Email', 'Joined', 'Last here', 'Admin', 'Suspended', 'Shows'], ...d.users.map((u) => [u.name, u.email, date(u.joined), date(u.seen), standing(u), u.suspended ? 'Yes' : '', of(u.id).map((m) => d.shows.find((s) => s.id === m.showId)?.title).join('; ')])])], { type: 'text/csv' }));
+  const person = who && d.users.find((u) => u.id === who), one = show && d.shows.find((s) => s.id === show), listing = tab === 'people' ? people : shows;
+  return html`<main class="page-body admin">${top}
+    ${(tab === 'people' || tab === 'shows') && html`<div class="admin-head"><input type="search" aria-label=${`Search ${tab}`} placeholder=${tab === 'people' ? `Search ${num(d.users.length, 'person')}` : `Search ${num(d.shows.length, 'show')}`} value=${q} onInput=${(e) => setQ(e.target.value)} />${tab === 'people' && html`<button onClick=${list}>Download list</button>`}</div>`}
+    ${tab === 'people' && html`<ul class="people">${people.map((u) => html`<li key=${u.id}><button class="ghost who" aria-label=${`Manage ${u.name}`} onClick=${() => setWho(u.id)}><${Avatar} person=${u} size=${40} /><span class="grow"><b>${u.name}${u.id === user.id ? ' (you)' : ''}</b><small>${u.email}</small></span><span class="state">${standing(u) && html`<b>${standing(u)}</b>`}${u.suspended ? html`<em>${u.appeal === 'pending' ? 'Suspended, appealing' : 'Suspended'}</em>` : html`<small>${ago(u.seen)}</small>`}</span><span class="more" aria-hidden="true">›</span></button></li>`)}</ul>`}
+    ${tab === 'shows' && html`<ul class="people">${shows.map((s) => { const m = on(s.id), owners = m.filter((x) => x.role === 'owner').map((x) => name(x.userId)); return html`<li key=${s.id}><button class="ghost who" aria-label=${`Manage ${s.title}`} onClick=${() => setShow(s.id)}><${Avatar} person=${{ name: s.title }} size=${40} /><span class="grow"><b>${s.title}</b><small>${owners.length ? `Owned by ${owners.join(', ')}` : 'No owner'}</small></span><span class="state"><small>${num(m.length, 'person')}, ${num(s.cues, 'cue')}</small></span><span class="more" aria-hidden="true">›</span></button></li>`; })}</ul>`}
+    ${(tab === 'people' || tab === 'shows') && !listing.length && html`<p class="hint">Nothing matches.</p>`}
     ${tab === 'roles' && html`<${Templates} />`}
-    ${(tab === 'people' || tab === 'shows') && !(tab === 'people' ? people : shows).length && html`<p class="hint">Nothing matches.</p>`}
-    ${tab === 'site' && html`<section><h2>Notice</h2><p class="hint">Shown to everyone at the top of their show list. Leave it empty to show nothing.</p><${Field} label="Notice" area maxlength="400" value=${d.notice} onSave=${(v) => act(() => api('PUT', '/admin/notice', { text: v }), v.trim() ? 'Notice posted.' : 'Notice taken down.')} /></section>
+    ${tab === 'site' && html`<section><h2>Notice</h2><${Field} label="Shown to everyone above their shows. Leave it empty to show nothing." area maxlength="400" value=${d.notice} onSave=${(v) => act(() => api('PUT', '/admin/notice', { text: v }), v.trim() ? 'Notice posted.' : 'Notice taken down.')} /></section>
       <section><h2>New accounts</h2><label class="check"><input type="checkbox" checked=${d.signup} onChange=${(e) => act(() => api('PUT', '/admin/signup', { on: e.target.checked }), e.target.checked ? 'Anyone can create an account.' : 'New accounts now need an invite link.')} />Let anyone create an account without an invite link</label></section>
-      <section><h2>Storage</h2><p>The database holds ${mb(d.size)} in all, and ${mb(d.shows.reduce((n, s) => n + s.bytes, 0))} of that is scripts and files. Check your database plan for its limit.</p></section>
-      <section><h2>What admins have done</h2>${d.log.length ? html`<ul class="log">${d.log.map((l) => html`<li key=${l.seq}><small>${new Date(l.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}, ${l.who}</small><span>${l.what}</span></li>`)}</ul>` : html`<p class="hint">Nothing yet.</p>`}</section>`}
+      <section><h2>Storage</h2><p>${mb(d.size)} used, of which ${mb(d.shows.reduce((n, s) => n + s.bytes, 0))} is scripts and files. Your database plan sets the limit.</p></section>
+      <section><h2>History</h2>${d.log.length ? html`<ul class="log">${d.log.map((l) => html`<li key=${l.seq}><span>${l.what}</span><small>${l.who}, ${new Date(l.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</small></li>`)}</ul>` : html`<p class="hint">What admins change is listed here.</p>`}</section>`}
     ${person && html`<${Person} key=${person.id} ...${{ person, me: user.id, d, act }} close=${() => setWho(null)} />`}
-    ${one && html`<${Modal} title=${one.title} onClose=${() => setShow(null)}><p class="hint">You can do anything here that its owner can. Its chat stays private to its team.</p>
-      <${Members} rows=${on(one.id).map((m) => ({ ...m, label: name(m.userId) }))} act=${act} />
-      <${Add} label="Add someone" options=${d.users.filter((u) => !on(one.id).some((m) => m.userId === u.id)).map((u) => [u.id, `${u.name} (${u.email})`])} add=${(uid, role) => act(() => api('PUT', `/admin/shows/${one.id}/people/${uid}`, { role }))} />
-      <footer><button class="danger-text" onClick=${() => kill(one)}>Delete show</button><button onClick=${() => open(one, 'settings')}>Rename or change details</button><button class="primary" onClick=${() => open(one)}>Open</button></footer><//>`}</main>`;
+    ${one && html`<${Modal} wide title=${one.title} onClose=${() => setShow(null)}><p class="hint">Made ${date(one.made)}. ${num(one.cues, 'cue')}, ${mb(one.bytes)} of files.</p>
+      <div class="row"><button class="primary" onClick=${() => open(one)}>Open show</button><button onClick=${() => open(one, 'settings')}>Edit details</button></div>
+      <h3>People on this show</h3>
+      <${Members} me=${user.id} rows=${on(one.id).map((m) => { const u = d.users.find((x) => x.id === m.userId); return { ...m, label: u?.name, small: u?.email, fixed: u?.isOwner }; })} act=${act} />
+      <${Add} label="Add a person" options=${d.users.filter((u) => (!u.isOwner || u.id === user.id) && !on(one.id).some((m) => m.userId === u.id)).map((u) => [u.id, `${u.name} (${u.email})`])} add=${(uid, role) => act(() => api('PUT', `/admin/shows/${one.id}/people/${uid}`, { role }))} />
+      <h3>Delete</h3><${Line} title="Delete this show" text="Removes it for everyone. It can't be undone."><button class="danger-text" onClick=${() => kill(one)}>Delete show</button><//><//>`}</main>`;
 }
 
-const Roles = ({ value, label, onPick }) => html`<select aria-label=${label} value=${value} onChange=${(e) => { const v = e.target.value; e.target.value = value; onPick(v); }}>${Object.entries(ROLE).map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select>`;
-const Members = ({ rows, act }) => (rows.length ? html`<ul class="admin-members">${rows.map((m) => html`<li key=${m.showId + m.userId}><span>${m.label}</span><${Roles} value=${m.role} label=${`Access for ${m.label}`} onPick=${(role) => act(() => api('PUT', `/admin/shows/${m.showId}/people/${m.userId}`, { role }))} /><button class="ghost" aria-label=${`Remove ${m.label}`} onClick=${async () => { if (await ask({ title: 'Remove from the show?', body: 'They lose access. Their past work stays.', action: 'Remove' })) act(() => api('DELETE', `/shows/${m.showId}/members/${m.userId}`)); }}>✕</button></li>`)}</ul>` : html`<p class="hint">None.</p>`);
+/** One setting: what it is on the left, its button on the right. */
+const Line = ({ title, text, children }) => html`<div class="line"><span><b>${title}</b>${text && html`<small>${text}</small>`}</span>${children}</div>`;
+const Levels = () => Object.entries(ROLE).map(([v, l]) => html`<option value=${v}>${l}</option>`);
+const Members = ({ rows, act, me }) => (rows.length ? html`<div class="lines">${rows.map((m) => html`<${Line} key=${m.showId + m.userId} title=${m.label} text=${m.small}>${m.fixed && m.userId !== me ? html`<small>${ROLE[m.role]}</small>` : html`<select aria-label=${`Access for ${m.label}`} value=${m.role} onChange=${(e) => { const role = e.target.value; e.target.value = m.role; act(() => api('PUT', `/admin/shows/${m.showId}/people/${m.userId}`, { role })); }}><${Levels} /></select><button class="ghost" aria-label=${`Remove ${m.label}`} onClick=${async () => { if (await ask({ title: 'Remove from the show?', body: 'They lose access. Their past work stays.', action: 'Remove' })) act(() => api('DELETE', `/shows/${m.showId}/members/${m.userId}`)); }}>✕</button>`}<//>`)}</div>` : html`<p class="hint">None yet.</p>`);
 function Add({ label, options, add }) {
   const [id, setId] = useState(''), [role, setRole] = useState('viewer');
-  return options.length > 0 && html`<form class="add" onSubmit=${async (e) => { e.preventDefault(); if (id && await add(id, role)) setId(''); }}><select aria-label=${label} value=${id} onChange=${(e) => setId(e.target.value)}><option value="">${label}…</option>${options.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><select aria-label="Access to give" value=${role} onChange=${(e) => setRole(e.target.value)}>${Object.entries(ROLE).map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><button disabled=${!id}>Add</button></form>`;
+  return options.length > 0 && html`<form class="give" onSubmit=${async (e) => { e.preventDefault(); if (id && await add(id, role)) setId(''); }}><select aria-label=${label} value=${id} onChange=${(e) => setId(e.target.value)}><option value="">${label}…</option>${options.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><select aria-label="Access to give" value=${role} onChange=${(e) => setRole(e.target.value)}><${Levels} /></select><button disabled=${!id}>Add</button></form>`;
 }
 
 /** Roles that every show can bring in from its Team page. */
@@ -53,7 +60,7 @@ function Templates() {
   const [list, setList] = useState(null), [err, setErr] = useState(''), [box, setBox] = useState(null);
   const load = () => api('GET', '/role-templates').then((r) => { setList(r.roles); setErr(''); }).catch((e) => setErr(e.message)); useEffect(() => { load(); }, []);
   const act = async (f) => { try { await f(); await load(); setBox(null); } catch (e) { toast(e.message); } };
-  return html`<section><div class="team-head"><h2>Role templates</h2><button class="primary" onClick=${() => setBox({})}>Add roles</button></div><p class="hint">Any show's owner can bring these in from the show's Team page instead of typing them again. Changing one here doesn't change shows that already have it.</p>
+  return html`<section><div class="team-head"><p class="hint">Roles any show's owner can bring in from the show's Team page. Changing one here doesn't change shows that already have it.</p><button class="primary" onClick=${() => setBox({})}>Add roles</button></div>
     ${err && html`<p class="hint">${err}</p>`}${list && (list.length ? html`<ul class="role-rows">${list.map((r) => html`<li key=${r.id}><span><b>${r.name}</b><small>${ROLE_CAN[r.access]}</small></span><button aria-label=${`Edit ${r.name}`} onClick=${() => setBox(r)}>Edit</button></li>`)}</ul>` : html`<p>No templates yet.</p>`)}
     ${box && html`<${RoleBox} role=${box} many onSave=${(v) => act(() => (box.id ? api('PUT', '/admin/role-templates/' + box.id, v) : api('POST', '/admin/role-templates', v)))} onDelete=${box.id && (() => act(() => api('DELETE', '/admin/role-templates/' + box.id)))} onClose=${() => setBox(null)} />`}</section>`;
 }
@@ -61,24 +68,31 @@ function Templates() {
 /** Suspending someone, with the words they will see. */
 function Suspend({ person: u, onSave, onClose }) {
   const [t, setT] = useState(u.suspendNote || DEFAULT_HOLD);
-  return html`<${Modal} title=${u.suspended ? `Message to ${u.name}` : `Suspend ${u.name}?`} onClose=${onClose}><form onSubmit=${(e) => { e.preventDefault(); onSave(t.trim()); }}><p>${u.suspended ? 'They see this when they sign in.' : 'They can still sign in, but all they see is this message. Their shows and work stay.'}</p>
+  return html`<${Modal} title=${u.suspended ? `Message to ${u.name}` : `Suspend ${u.name}?`} onClose=${onClose}><form onSubmit=${(e) => { e.preventDefault(); onSave(t.trim()); }}><p>${u.suspended ? 'They see this when they sign in.' : 'They can still sign in, but all they see is this message and a box to appeal to the site owner. Their shows and work stay.'}</p>
     <label class="field"><span>Message they see</span><textarea autofocus rows="5" maxlength="1000" value=${t} onInput=${(e) => setT(e.target.value)}></textarea></label><footer><button type="button" onClick=${onClose}>Cancel</button><button class=${u.suspended ? 'primary' : 'danger'}>${u.suspended ? 'Save message' : 'Suspend'}</button></footer></form><//>`;
 }
 
 function Person({ person: u, me, d, act, close }) {
-  const [link, setLink] = useState(''), [holding, setHolding] = useState(false), locked = u.site.length > 0 && u.id !== me, self = u.id === me, title = (id) => d.shows.find((s) => s.id === id)?.title || 'Show', mine = d.members.filter((m) => m.userId === u.id), put = (b, done) => act(() => api('PUT', `/admin/users/${u.id}`, b), done);
+  const [link, setLink] = useState(''), [holding, setHolding] = useState(false), self = u.id === me, locked = u.isOwner && !self, asOwner = d.users.some((x) => x.isOwner && x.id === me), title = (id) => d.shows.find((s) => s.id === id)?.title || 'Show', mine = d.members.filter((m) => m.userId === u.id), put = (b, done) => act(() => api('PUT', `/admin/users/${u.id}`, b), done);
   const reset = () => act(async () => { const { token } = await api('POST', `/users/${u.id}/reset-link`); setLink(`${location.origin}/#/reset/${token}`); });
   const suspend = (suspendNote) => put({ suspended: true, suspendNote }, u.suspended ? 'Message saved.' : `${u.name} is suspended.`).then((ok) => ok && setHolding(false));
-  async function makeAdmin() { if (await ask(u.isAdmin ? { title: `Stop ${u.name} being an admin?`, body: 'They keep their account and shows.', action: 'Remove admin' } : { title: `Make ${u.name} a site admin?`, body: 'They could open, change and delete every show and every account, including yours.', action: 'Make admin' })) put({ isAdmin: !u.isAdmin }); }
+  async function makeAdmin() { if (await ask(u.isAdmin ? { title: `Stop ${u.name} being an admin?`, body: 'They keep their account and shows.', action: 'Remove admin' } : { title: `Make ${u.name} a site admin?`, body: "They can use the whole admin panel: open, change and delete any show or account. They can't change, suspend or remove the site owner.", action: 'Make admin', danger: false })) put({ isAdmin: !u.isAdmin }, u.isAdmin ? `${u.name} is no longer an admin.` : `${u.name} is now an admin.`); }
   async function kill() {
     if (!await ask({ title: `Delete the account of ${u.name}?`, body: 'It cannot be undone. Their work on shared shows stays, and shows only they owned pass to you. Shows already saved on their device can still be read there.', action: 'Delete account' })) return;
     let kept = 0; if (await act(async () => { ({ kept } = await api('DELETE', `/admin/users/${u.id}`)); })) { close(); toast(`${u.name} deleted.${kept ? ` You now own ${num(kept, 'show')} of theirs.` : ''}`); }
   }
-  return html`<${Modal} title=${u.name} onClose=${close}>${u.site.length > 0 && html`<p class="chips">${u.site.map((x) => html`<i>${x}</i>`)}</p>`}${u.suspended && html`<div class="held-note"><b>Suspended</b><p>${u.suspendNote || DEFAULT_HOLD}</p><div class="row"><button onClick=${() => setHolding(true)}>Edit message</button><button onClick=${() => put({ suspended: false }, `${u.name} can use the site again.`)}>Let back in</button></div></div>`}<${Field} disabled=${locked} label="Name" maxlength="80" value=${u.name} onSave=${(v) => put({ name: v }, 'Saved.')} /><${Field} disabled=${locked} label="Email, used to sign in" type="email" maxlength="200" value=${u.email} onSave=${(v) => put({ email: v }, 'Saved.')} />
-    <p class="hint">Joined ${date(u.joined)}. ${ago(u.seen)}.</p><h3>Shows</h3><${Members} rows=${mine.map((m) => ({ ...m, label: title(m.showId) }))} act=${act} />
-    <${Add} label="Add to a show" options=${d.shows.filter((s) => !mine.some((m) => m.showId === s.id)).map((s) => [s.id, s.title])} add=${(sid, role) => act(() => api('PUT', `/admin/shows/${sid}/people/${u.id}`, { role }))} />
-    <h3>Account</h3>${locked ? html`<p class="hint">Only the site's owner can change this account.</p>` : html`<div class="row"><button onClick=${reset}>Password reset link</button><button onClick=${() => act(() => api('POST', `/admin/users/${u.id}/sign-out`), self ? 'Your other devices were signed out.' : `${u.name} was signed out everywhere.`)}>${self ? 'Sign out my other devices' : 'Sign out everywhere'}</button>
-      ${!self && html`<button onClick=${makeAdmin}>${u.isAdmin ? 'Remove admin' : 'Make admin'}</button>${!u.suspended && html`<button class="danger-text" onClick=${() => setHolding(true)}>Suspend</button>`}<button class="danger-text" onClick=${kill}>Delete account</button>`}</div>`}
-    ${holding && html`<${Suspend} person=${u} onSave=${suspend} onClose=${() => setHolding(false)} />`}
-    ${link && html`<${LinkBox} url=${link} note=${`Send this only to ${u.name}. It works once, for 2 days.`} />`}<//>`;
+  return html`<${Modal} wide title=${u.name} onClose=${close}>
+    <div class="card-top"><${Avatar} person=${u} size=${56} /><div><b>${standing(u) || 'Member'}</b><p class="hint">Joined ${date(u.joined)}. ${ago(u.seen)}.</p></div></div>
+    ${u.suspended && html`<div class="held-note"><b>Suspended</b><p>${u.suspendNote || DEFAULT_HOLD}</p>${u.appeal && html`<p class="hint">${{ pending: asOwner ? 'They have appealed.' : 'They have appealed to the site owner.', rejected: 'Their appeal was rejected.', approved: 'Their appeal was approved.' }[u.appeal]}</p>`}<div class="row"><button onClick=${() => put({ suspended: false }, `${u.name} can use the site again.`)}>Let back in</button><button onClick=${() => setHolding(true)}>Edit message</button>${u.appeal && asOwner && html`<a class="button" href=${dmWith(me, u.id)}>Read the appeal</a>`}</div></div>`}
+    ${locked ? html`<p class="hint">${u.email}</p><p>This is the site owner. Nobody else can change, suspend or remove this account.</p>` : html`<div class="row2"><${Field} label="Name" maxlength="80" value=${u.name} onSave=${(v) => put({ name: v }, 'Saved.')} /><${Field} label="Email, used to sign in" type="email" maxlength="200" value=${u.email} onSave=${(v) => put({ email: v }, 'Saved.')} /></div>`}
+    <h3>Shows</h3><${Members} me=${me} rows=${mine.map((m) => ({ ...m, label: title(m.showId), fixed: u.isOwner }))} act=${act} />
+    ${!locked && html`<${Add} label="Add to a show" options=${d.shows.filter((s) => !mine.some((m) => m.showId === s.id)).map((s) => [s.id, s.title])} add=${(sid, role) => act(() => api('PUT', `/admin/shows/${sid}/people/${u.id}`, { role }))} />
+      <h3>Account</h3><div class="lines">
+      ${!self && html`<${Line} title="Site admin" text=${u.isAdmin ? 'Can use this admin panel.' : 'Would let them use this admin panel.'}><button onClick=${makeAdmin}>${u.isAdmin ? 'Remove admin' : 'Make admin'}</button><//>`}
+      <${Line} title="Password" text="Make a link that lets them choose a new one."><button onClick=${reset}>Password reset link</button><//>
+      ${link && html`<${LinkBox} url=${link} note=${`Send this only to ${u.name}. It works once, for 2 days.`} />`}
+      <${Line} title="Devices" text=${self ? 'Keeps you signed in here.' : 'They have to sign in again.'}><button onClick=${() => act(() => api('POST', `/admin/users/${u.id}/sign-out`), self ? 'Your other devices were signed out.' : `${u.name} was signed out everywhere.`)}>${self ? 'Sign out my other devices' : 'Sign out everywhere'}</button><//>
+      ${!self && !u.suspended && html`<${Line} title="Suspend" text="They only see your message, and can appeal."><button class="danger-text" onClick=${() => setHolding(true)}>Suspend</button><//>`}
+      ${!self && html`<${Line} title="Delete" text="Removes the account for good."><button class="danger-text" onClick=${kill}>Delete account</button><//>`}</div>`}
+    ${holding && html`<${Suspend} person=${u} onSave=${suspend} onClose=${() => setHolding(false)} />`}<//>`;
 }

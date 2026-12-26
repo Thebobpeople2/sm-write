@@ -79,18 +79,20 @@ export function createApp(db, { sendPush } = {}) {
     next();
   });
   api.use(express.json({ limit: '10mb' }));
-  const held = (u) => ({ name: u.name, message: u.suspend_note || '' });
+  // What someone suspended is told: why, and how their appeal stands. Suspending them again allows a new appeal.
+  const appealOf = async (q, u) => (await q("select appeal from messages where user_id=$1 and appeal is not null and ($2::timestamptz is null or created_at >= $2) order by seq desc limit 1", [u.id, u.suspended_at]))[0]?.appeal || null;
+  const held = async (u) => ({ name: u.name, message: u.suspend_note || '', appeal: await appealOf(db.q, u) });
   api.use(async (req, res, next) => {
     const m = /(?:^|;\s*)pc_session=([^;]+)/.exec(req.headers.cookie || '');
     if (m) {
       req.tokenHash = hashToken(m[1]);
-      [req.user] = await db.q(`select u.id, u.email, u.name, u.is_admin, u.profile, u.suspended, u.suspend_note, (u.last_seen is null or u.last_seen < now() - interval '5 minutes') stale from sessions s join users u on u.id=s.user_id
+      [req.user] = await db.q(`select u.id, u.email, u.name, u.is_admin, u.profile, u.suspended, u.suspend_note, u.suspended_at, (u.last_seen is null or u.last_seen < now() - interval '5 minutes') stale from sessions s join users u on u.id=s.user_id
         where s.token_hash=$1 and s.expires_at > now()`, [req.tokenHash]);
       if (req.user?.stale) await db.q('update users set last_seen=now() where id=$1', [req.user.id]);
       // Someone suspended stays signed in, but all they get is the reason.
       if (req.user?.suspended) {
-        req.held = held(req.user); req.user = undefined;
-        need((req.method === 'GET' && req.path === '/me') || /^\/(logout|login|public\/.*|public-script\/.*)$/.test(req.path), 403, 'This account is suspended.', { held: req.held });
+        req.held = await held(req.user); req.heldUser = req.user; req.user = undefined;
+        need((req.method === 'GET' && req.path === '/me') || /^\/(appeal|logout|login|public\/.*|public-script\/.*)$/.test(req.path), 403, 'This account is suspended.', { held: req.held });
       }
     }
     next();
@@ -137,7 +139,7 @@ export function createApp(db, { sendPush } = {}) {
   const signupOpen = async () => (await setting('signup')) !== 'off';
   // The first account on the site owns it. Other admins can't suspend, delete or take it over.
   const siteOwner = () => setting('owner'), SITE_ROLES = ['Owner', 'Developer'];
-  const welcome = (u) => (u.suspended ? { held: held(u) } : { user: pub(u) });
+  const welcome = async (u) => (u.suspended ? { held: await held(u) } : { user: pub(u) });
   api.get('/me', async (req, res) => {
     const [{ n }] = await db.q('select count(*)::int n from users');
     res.json({ user: req.user ? pub(req.user) : null, held: req.held, needsSetup: n === 0, signup: await signupOpen() });
@@ -159,7 +161,7 @@ export function createApp(db, { sendPush } = {}) {
     need((await db.q('select 1 from users limit 1')).length, 400, 'Set up the site first.');
     const [u] = await db.q('insert into users (id,email,name,password) values ($1,$2,$3,$4) on conflict (email) do nothing returning *', [newId(), a.email, a.name, await hashPassword(a.password)]);
     need(u, 409, 'That email already has an account. Sign in instead.');
-    await startSession(req, res, u.id); res.json(welcome(u));
+    await startSession(req, res, u.id); res.json(await welcome(u));
   });
   const DUMMY = hashPassword('not a real password');
   api.post('/login', async (req, res) => {
@@ -169,7 +171,7 @@ export function createApp(db, { sendPush } = {}) {
     const ok = await checkPassword(String(req.body?.password || '').slice(0, 200), u ? u.password : await DUMMY);
     need(u && ok, 401, "That email and password don't match.");
     attempts.delete(key);
-    await startSession(req, res, u.id); res.json(welcome(u));
+    await startSession(req, res, u.id); res.json(await welcome(u));
   });
   api.post('/logout', async (req, res) => {
     if (req.tokenHash) await db.q('delete from sessions where token_hash=$1', [req.tokenHash]);
@@ -216,7 +218,7 @@ export function createApp(db, { sendPush } = {}) {
       await q("delete from tokens where user_id=$1 and kind='reset'", [t.user_id]);
       return t.user_id;
     });
-    await startSession(req, res, uid); res.json(welcome((await db.q('select * from users where id=$1', [uid]))[0]));
+    await startSession(req, res, uid); res.json(await welcome((await db.q('select * from users where id=$1', [uid]))[0]));
   });
   api.post('/users/:uid/reset-link', auth, async (req, res) => {
     need(req.user.is_admin, 403, 'Only the site admin can reset passwords.');
@@ -293,7 +295,8 @@ export function createApp(db, { sendPush } = {}) {
     if (kind === 'show' && a && b === undefined) need(await roleOf(db.q, a, userId), 404, 'This chat is no longer available.');
     else {
       need(kind === 'dm' && a && b && !extra && a < b && (a === userId || b === userId), 404, 'This chat is no longer available.');
-      if (writing) need(await knows(userId, a === userId ? b : a), 403, "You can only message people you share a show with.");
+      const other = a === userId ? b : a, top = await siteOwner(); // the site's owner can write to anyone, and anyone they are already talking with can answer
+      if (writing) need(await knows(userId, other) || userId === top || (other === top && (await db.q('select 1 from messages where channel=$1 limit 1', [channel])).length), 403, "You can only message people you share a show with.");
     }
   }
   /* ----- notifications ----- Each belongs to a sign-in, so signing out, or being signed out, stops it. */
@@ -339,7 +342,7 @@ export function createApp(db, { sendPush } = {}) {
     const channel = String(req.query.channel || ''), before = Number.parseInt(req.query.before, 10) || 2147483647;
     await openChannel(req.user.id, channel, false);
     if (!req.query.before) { if (watching.size > 5000) watching.clear(); watching.set(req.user.id + '|' + channel, Date.now()); }
-    const rows = await db.q(`select m.seq, m.id, m.user_id, m.deleted, case when m.deleted then '' else m.body end body, m.created_at, u.name, u.profile
+    const rows = await db.q(`select m.seq, m.id, m.user_id, m.deleted, m.appeal, case when m.deleted then '' else m.body end body, m.created_at, u.name, u.profile
       from messages m left join users u on u.id=m.user_id where m.channel=$1 and m.seq<$2 order by m.seq desc limit 60`, [channel, before]);
     const top = await siteOwner(), roles = channel.startsWith('show:') && await rolesOn([channel.slice(5)]);
     const roleOn = (uid) => { if (!roles) return uid === top ? 'Owner' : ''; const l = labelFor(roles, uid); return uid === top ? [...new Set([...SITE_ROLES, ...(l ? l.split(', ') : [])])].join(', ') : l; };
@@ -363,6 +366,28 @@ export function createApp(db, { sendPush } = {}) {
     need(Number.isInteger(seq) && seq >= 0, 400, 'Bad request.');
     await openChannel(req.user.id, channel, false);
     await db.q('insert into chat_reads values ($1,$2,$3) on conflict (user_id,channel) do update set seq=greatest(chat_reads.seq, excluded.seq)', [req.user.id, channel, seq]);
+    res.json({ ok: true });
+  });
+
+  /* ----- appeals ----- A suspended person can write to the site's owner once. It arrives in their chat, to approve or turn down. */
+  api.post('/appeal', async (req, res) => {
+    const u = req.heldUser, body = text(req.body?.body, 1000), top = await siteOwner(); need(u, 400, "Your account isn't suspended."); need(body, 400, 'Write your appeal first.'); need(top, 400, 'This site has no owner to appeal to.');
+    const channel = 'dm:' + [u.id, top].sort().join(':');
+    await db.tx(async (q) => {
+      const [now] = await q('select * from users where id=$1 for update', [u.id]); need(now?.suspended, 400, "Your account isn't suspended.");
+      need(!await appealOf(q, now), 409, 'You have already sent an appeal.');
+      await q("insert into messages (id,channel,user_id,body,appeal) values ($1,$2,$3,$4,'pending')", [newId(), channel, u.id, body]);
+    });
+    res.json({ held: await held(u) });
+    if (!isWatching(top, channel)) push.tell(siteUrl(req), [top], { title: `${u.name} is appealing their suspension`, body: body.slice(0, 180), url: '/#/chat/' + encodeURIComponent(channel), tag: channel }, { direct: true });
+  });
+  api.post('/appeals/:mid', auth, async (req, res) => {
+    need(req.user.id === await siteOwner(), 403, "Only the site's owner can answer an appeal."); need(typeof req.body?.approve === 'boolean', 400, 'Bad request.');
+    await db.tx(async (q) => {
+      const [m] = await q("update messages set appeal=$2 where id=$1 and appeal='pending' returning user_id", [req.params.mid, req.body.approve ? 'approved' : 'rejected']); need(m, 409, 'This appeal was already answered.');
+      const u = await person(q, m.user_id); if (req.body.approve) await q('update users set suspended=false, suspended_at=null where id=$1', [u.id]);
+      await q('insert into admin_log (who, what) values ($1,$2)', [req.user.name, `${u.name}: appeal ${req.body.approve ? 'approved, let back in' : 'rejected'}`]);
+    });
     res.json({ ok: true });
   });
 
@@ -414,7 +439,7 @@ export function createApp(db, { sendPush } = {}) {
   /* ----- site admin ----- */
   const admin = (req, res, next) => { need(req.user, 401, 'Please sign in.'); need(req.user.is_admin, 403, 'Only a site admin can do that.'); next(); };
   const person = async (q, uid) => { const [u] = await q('select * from users where id=$1', [uid]); need(u, 404, 'That account no longer exists.'); return u; };
-  const notOwner = async (req, uid) => need(uid === req.user.id || uid !== await siteOwner(), 403, "Only the site's owner can change that account.");
+  const notOwner = async (req, uid) => need(uid === req.user.id || uid !== await siteOwner(), 403, "Only the site's owner can change their own account.");
   const keepAnAdmin = async (q, uid) => { // locked, so two admins can't remove each other at once
     const all = await q('select id from users where is_admin and not suspended order by id for update');
     need(all.some((a) => a.id !== uid), 400, 'The site needs at least one admin.');
@@ -437,7 +462,7 @@ export function createApp(db, { sendPush } = {}) {
   api.delete('/admin/role-templates/:rid', admin, async (req, res) => { await db.q('delete from role_templates where id=$1', [req.params.rid]); res.json({ ok: true }); });
   api.get('/admin', admin, async (req, res) => {
     const [users, shows, members, log, [{ size }], [{ value: notice } = {}]] = [
-      await db.q('select id, name, email, profile, is_admin "isAdmin", suspended, suspend_note "suspendNote", created_at "joined", last_seen "seen" from users order by created_at'),
+      await db.q('select id, name, email, profile, is_admin "isAdmin", suspended, suspend_note "suspendNote", suspended_at, created_at "joined", last_seen "seen" from users order by created_at'),
       await db.q(`select s.id, s.title, s.created_at "made", (select count(*)::int from records r where r.show_id=s.id and r.type='cue' and not r.deleted) cues,
         (select coalesce(sum(octet_length(f.bytes)),0)::float8 from files f where f.show_id=s.id) bytes from shows s order by s.created_at desc`),
       await db.q('select show_id "showId", user_id "userId", role from members'),
@@ -445,18 +470,20 @@ export function createApp(db, { sendPush } = {}) {
       await db.q('select pg_database_size(current_database())::float8 size'),
       await db.q("select value from site_settings where key='notice'")];
     const top = await siteOwner();
-    res.json({ users: users.map((u) => ({ ...u, site: u.id === top ? SITE_ROLES : [] })), shows, members, log, size, notice: notice || '', signup: await signupOpen() });
+    for (const u of users) { u.appeal = u.suspended ? await appealOf(db.q, u) : null; delete u.suspended_at; }
+    res.json({ users: users.map((u) => ({ ...u, isOwner: u.id === top })), shows, members, log, size, notice: notice || '', signup: await signupOpen() });
   });
   api.put('/admin/users/:uid', admin, async (req, res) => {
-    const uid = req.params.uid, b = req.body || {}; await notOwner(req, uid);
+    const uid = req.params.uid, b = req.body || {}, top = await siteOwner(); await notOwner(req, uid);
     await db.tx(async (q) => {
       const u = await person(q, uid), name = 'name' in b ? text(b.name, 80) : u.name, email = 'email' in b ? text(b.email, 200).toLowerCase() : u.email;
       const isAdmin = typeof b.isAdmin === 'boolean' ? b.isAdmin : u.is_admin, suspended = typeof b.suspended === 'boolean' ? b.suspended : u.suspended, why = 'suspendNote' in b ? text(b.suspendNote, 1000) : u.suspend_note;
       need(name, 400, 'Enter a name.'); need(/^\S+@\S+\.\S+$/.test(email), 400, 'Enter a valid email address.');
-      need(!(suspended && uid === req.user.id), 400, "You can't suspend yourself.");
+      need(!(suspended && uid === req.user.id), 400, "You can't suspend yourself."); need(isAdmin || uid !== top, 400, "The site's owner is always an admin.");
       need(!(await q('select 1 from users where email=$1 and id<>$2', [email, uid])).length, 409, 'Another account already uses that email.');
       if (u.is_admin && (!isAdmin || suspended)) await keepAnAdmin(q, uid);
-      await q('update users set name=$2, email=$3, is_admin=$4, suspended=$5, suspend_note=$6 where id=$1', [uid, name, email, isAdmin, suspended, why]);
+      await q('update users set name=$2, email=$3, is_admin=$4, suspended=$5, suspend_note=$6, suspended_at=case when not $5 then null when suspended then suspended_at else now() end where id=$1', [uid, name, email, isAdmin, suspended, why]);
+      if (u.suspended && !suspended) await q("update messages set appeal='approved' where user_id=$1 and appeal='pending'", [uid]);
       const did = [name !== u.name && `renamed to ${name}`, email !== u.email && 'changed the email', isAdmin !== u.is_admin && (isAdmin ? 'made a site admin' : 'no longer a site admin'), suspended !== u.suspended && (suspended ? 'suspended' : 'let back in')].filter(Boolean);
       if (did.length) await q('insert into admin_log (who, what) values ($1,$2)', [req.user.name, `${u.name}: ${did.join(', ')}`]);
     });
@@ -480,7 +507,7 @@ export function createApp(db, { sendPush } = {}) {
     res.json({ kept });
   });
   api.put('/admin/shows/:id/people/:uid', admin, async (req, res) => { // add someone without an invite link
-    need(ROLES.includes(req.body?.role), 400, 'Unknown role.');
+    need(ROLES.includes(req.body?.role), 400, 'Unknown role.'); await notOwner(req, req.params.uid);
     const u = await person(db.q, req.params.uid), [s] = await db.q('select title from shows where id=$1', [req.params.id]); need(s, 404, 'This show was deleted.');
     if (await roleOf(db.q, req.params.id, u.id)) await changeMember(req.params.id, u.id, req.body.role);
     else await db.q('insert into members values ($1,$2,$3)', [req.params.id, u.id, req.body.role]);
@@ -540,12 +567,12 @@ export function createApp(db, { sendPush } = {}) {
     });
   }
   api.put('/shows/:id/members/:uid', member('owner'), async (req, res) => {
-    need(ROLES.includes(req.body?.role), 400, 'Unknown role.');
+    need(ROLES.includes(req.body?.role), 400, 'Unknown role.'); await notOwner(req, req.params.uid);
     await changeMember(req.params.id, req.params.uid, req.body.role);
     res.json({ ok: true });
   });
   api.delete('/shows/:id/members/:uid', member('viewer'), async (req, res) => {
-    need(req.role === 'owner' || req.params.uid === req.user.id, 403, 'Only an owner can remove people.');
+    need(req.role === 'owner' || req.params.uid === req.user.id, 403, 'Only an owner can remove people.'); await notOwner(req, req.params.uid);
     await changeMember(req.params.id, req.params.uid, null);
     res.json({ ok: true });
   });

@@ -75,6 +75,8 @@ create table if not exists unlocks (
   foreign key (show_id, item_id) references locks(show_id, item_id) on delete cascade);
 alter table files alter column bytes set storage external;
 alter table users add column if not exists suspend_note text;
+alter table users add column if not exists suspended_at timestamptz;
+alter table messages add column if not exists appeal text;
 alter table shows add column if not exists script_token text unique;
 alter table shows add column if not exists script_cues boolean not null default true;
 create table if not exists role_templates (id text primary key, name text not null, access text not null);

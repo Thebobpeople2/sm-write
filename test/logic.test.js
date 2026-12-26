@@ -102,6 +102,7 @@ test('countdown times are read, and one starts with the GO above it', () => {
   for (const s of [1, 20, 60, 80, 121, 3661, 5400]) assert.deepEqual(L.parseTimer(`Fog ${L.timeWords(s)}`), { secs: s, label: 'Fog' });
   assert.deepEqual(['1 minutes and 20 seconds', '1 min 20 sec', '1m20s', 'Act 2 go 20 seconds', '5th 3', '2 minutes to places'].map(L.parseTimer), [{ secs: 80, label: '' }, { secs: 80, label: '' }, { secs: 80, label: '' }, { secs: 20, label: 'Act 2 go' }, { secs: 3, label: '5th' }, { secs: 120, label: 'to places' }]);
   assert.deepEqual(['25', '1:30', 'WAIT 25 SECONDS', '2 min Curtain', 'x', '0'].map(L.parseTimer), [{ secs: 25, label: '' }, { secs: 90, label: '' }, { secs: 25, label: '' }, { secs: 120, label: 'Curtain' }, null, null]);
+  for (const [c, want] of [[{ secs: 20 }, 'WAIT 20 SECONDS'], [{ secs: 80 }, 'WAIT 1 MINUTE AND 20 SECONDS'], [{ secs: 3, number: 'Curtain' }, 'WAIT 3 SECONDS, Curtain']]) { const said = L.cueLabel({ kind: 'timer', ...c }, new Map()); assert.equal(said, want); assert.deepEqual(L.parseTimer(said), { secs: c.secs, label: c.number || '' }); }
   const t = { kind: 'timer', secs: 25 }, cs = [cue('t0', 1, 0.05, t), cue('a', 1, 0.1), cue('t', 1, 0.2, t), cue('m', 1, 0.3, { ...t, auto: false }), cue('b', 1, 0.4)];
   assert.deepEqual(L.buildSteps(cs).map((s) => [s.kind, s.cues[0].id, (s.timers || []).map((x) => x.id).join()]), [['timer', 't0', ''], ['cue', 'a', 't'], ['timer', 'm', ''], ['cue', 'b', '']]);
   const r = readCues([[{ t: 'LxQ 5', x: 0, y: 0.1, w: 0.1, h: 0.01 }, { t: 'WAIT 25 SECONDS', x: 0, y: 0.3, w: 0.1, h: 0.01 }]]); assert.deepEqual(r.cues.map((c) => [c.kind, c.secs]), [['cue', undefined], ['timer', 25]]);
@@ -134,4 +135,11 @@ test('scene markers', () => {
   const cues = [{ id: 'a', kind: 'cue', page: 1, y: 0.2, order: 1, type: 'cue' }, { id: 'b', kind: 'cue', page: 1, y: 0.6, order: 2, type: 'cue' }];
   assert.deepEqual(L.buildSteps(cues, [{ ...s, y: 0.4, order: 1 }]).map((x) => x.cues[0].id), ['a', 's', 'b']);
   assert.deepEqual(L.buildSteps(cues, [{ ...s, order: 1 }]).map((x) => x.cues[0].id), ['s', 'a', 'b']);
+});
+
+test('the pre-show is called before the first scene', () => {
+  const pre = cue('w', 0, 1, { pre: true, plain: true, number: 'Welcome' }), house = cue('h', 0, 2, { pre: true }), late = cue('x', 1, 0.5, { pre: true }), cs = [cue('a', 1, 0.1), late, cue('b', 2, 0.1), house, pre], sc = [{ id: 's1', name: 'S1', page: 1, order: 1 }, { id: 's2', name: 'S2', page: 2, order: 2 }];
+  const ids = (c, s) => L.buildSteps(c, s).map((x) => x.cues[0].id); assert.deepEqual(ids(cs, sc), ['w', 'h', 'x', 's1', 'a', 's2', 'b']);
+  assert.deepEqual(ids([pre, house], sc), ['w', 'h', 's1', 's2']); assert.deepEqual(ids(cs, [{ ...sc[0], before: 'h' }]), ['w', 'h', 'x', 's1', 'a', 'b']); assert.deepEqual(ids([cue('a', 1, 0.1)], sc), ['s1', 'a', 's2']); assert.equal(L.pageRef(0), 'Pre-show');
+  const steps = L.buildSteps(cs, sc); assert.equal(L.nextStep(steps, { id: 'h', page: 0, y: 2, i: 1 }), 2);
 });

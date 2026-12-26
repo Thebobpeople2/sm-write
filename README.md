@@ -15,10 +15,12 @@ Stage charts, a prompt script and show calling for a stage management team. It r
 - **Viewer links**: one link shows only the script, another shows only the files. Neither needs an account, and neither shows anything else of the show. Owners turn them on and off on the Team tab.
 - **Role templates**: admins keep a list of roles that any show's owner can bring in with a few clicks.
 - **Profiles and chat**: a picture and colour for each person, a chat for each show with people's roles, and direct messages between people who share a show. Chat needs a connection.
+- **Pre-show**: START begins the show clock and the pre-show. Announcements and house cues, added on the Call page or ticked as Pre-show on a cue, are called first, and the first scene starts with its own press.
 - **Notifications**: each person can turn them on for a phone or computer, on their profile page, to hear about new chat messages while SM Write is closed. An iPhone or iPad needs the site added to its Home Screen first. They need no setup.
-- **Admin**: the first account owns the site and is its admin. Other admins can't change that account. Admins see everyone who has signed up and every show, and can change, suspend or delete accounts, open, change or delete shows, change who is on them, make other admins and post a notice. Someone suspended can still sign in, but sees only the message you wrote for them. They can't read chats they aren't part of.
+- **Admin panel**: the first account owns the site. The owner can make other people site admins, who see everyone who has signed up and every show, and can change, suspend or delete accounts, open, change or delete shows, change who is on them, make other admins and post a notice. Nobody but the owner can change, suspend or remove the owner's account, or their place on a show. Admins can't read chats they aren't part of.
+- **Suspending**: someone suspended can still sign in, but sees only the message written for them. They can appeal once, which arrives in the owner's chat with Approve and Reject.
 - **Scripts that already have cues**: add a PDF with labels such as “LxQ 5 ↑” or “Stby Mics 3 & 4 ↓” typed on it, and the app offers to put each one on its layer, in the call list and in scenes. PDFs over 30 MB are stored as a smaller copy.
-- **Accounts**: anyone can create one, or an admin can make the site invite only (Admin, Site).
+- **Accounts**: anyone can create one, or an admin can make the site invite only (Admin panel, Site settings).
 - **Example show**: the site admin can offer one of their shows, from its Settings, as an example that anyone on the site can copy.
 - **Phones**: read and download the script, call the show and chat.
 - **Print and download**: the script with its cues as a PDF, charts and cue sheets, or save any of them as a PDF.
@@ -65,7 +67,7 @@ The Files tab needs a connection to upload and open files. Files are stored in t
 
 ## Forgotten passwords
 
-The site admin can make a reset link on the Admin page. If the admin is locked out, run this where the app's `DATABASE_URL` is set:
+The site admin can make a reset link in the admin panel. If the admin is locked out, run this where the app's `DATABASE_URL` is set:
 
     npm run reset-password -- someone@example.com
 

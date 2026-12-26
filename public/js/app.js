@@ -45,11 +45,17 @@ function Account({ mode, onDone, token, invite, onSwitch, onMode, signup }) {
 }
 
 /** All that someone suspended can see. */
-function Held({ held, retry, signOut }) {
-  return html`<main class="door held"><div role="alert"><h1>Your account is suspended</h1>${held.name && html`<p>Signed in as ${held.name}.</p>`}<p class="why">${held.message || DEFAULT_HOLD}</p><div class="row"><button class="primary" onClick=${retry}>Check again</button><button onClick=${signOut}>Sign out</button></div></div></main>`;
+function Held({ held, setHeld, retry, signOut }) {
+  const [t, setT] = useState(''), [busy, setBusy] = useState(false), [err, setErr] = useState('');
+  useEffect(() => { const i = setInterval(() => document.visibilityState === 'visible' && api('GET', '/me').then((me) => (me.held ? setHeld(me.held) : retry())).catch(() => {}), 15000); return () => clearInterval(i); }, []);
+  async function appeal(e) { e.preventDefault(); if (!t.trim()) return; setBusy(true); setErr(''); try { setHeld((await api('POST', '/appeal', { body: t.trim() })).held); } catch (x) { setErr(x.message); } setBusy(false); }
+  return html`<div class="home"><header class="bar"><span class="home-link"><img src="/icon.svg" alt="" width="26" height="26" /><b>SM Write</b></span><span class="grow"></span>${held.name && html`<span class="as">${held.name}</span>`}<button onClick=${signOut}>Sign out</button></header>
+    <main class="page-body held"><h1>Your account is suspended</h1><p class="why" role="alert">${held.message || DEFAULT_HOLD}</p>
+    ${held.appeal === 'pending' ? html`<h2>Appeal sent</h2><p>The site owner has your message. This page opens your account again if they approve it.</p>` : held.appeal === 'rejected' ? html`<h2>Appeal rejected</h2><p>The site owner read your appeal and is keeping the suspension.</p>`
+      : html`<h2>Appeal</h2><form onSubmit=${appeal}><label class="field"><span>Tell the site owner why you should be let back in. You can send this once.</span><textarea required rows="5" maxlength="1000" value=${t} onInput=${(e) => setT(e.target.value)}></textarea></label>${err && html`<p class="error" role="alert">${err}</p>`}<button class="primary" disabled=${busy || !t.trim()}>Send appeal</button></form>`}</main></div>`;
 }
 const Me = ({ user }) => html`<a class="me" href="#/me" aria-label="Your profile"><${Avatar} person=${user} size=${30} /></a>`;
-const TopBar = ({ user }) => html`<header class="bar"><a class="home-link" href="#/"><img src="/icon.svg" alt="" width="26" height="26" /><b>SM Write</b></a><span class="grow"></span>${user.isAdmin && html`<a class="chat-link" href="#/admin">Admin</a>`}<${ChatLink} /><${Me} user=${user} /></header>`;
+const TopBar = ({ user }) => html`<header class="bar"><a class="home-link" href="#/"><img src="/icon.svg" alt="" width="26" height="26" /><b>SM Write</b></a><span class="grow"></span>${user.isAdmin && html`<a class="chat-link" href="#/admin">Admin panel</a>`}<${ChatLink} /><${Me} user=${user} /></header>`;
 
 function Home({ user, signedOut, signIn, onOut }) {
   const [shows, setShows] = useState(null), [offline, setOffline] = useState(false), [making, setMaking] = useState(false), [title, setTitle] = useState(''), [example, setExample] = useState(null), [copying, setCopying] = useState(false), [notice, setNotice] = useState('');
@@ -168,7 +174,7 @@ function App() {
   useEffect(() => applyColor(st.user), [st.user?.profile?.color]);
   const onUser = (user) => { localStorage.setItem('pc-user', JSON.stringify(user)); setSt((s) => ({ ...s, user })); };
   if (st.phase === 'boot') return null;
-  if (st.phase === 'held') return html`<${Held} held=${st.held} retry=${boot} signOut=${signOut} />`;
+  if (st.phase === 'held') return html`<${Held} held=${st.held} setHeld=${hold} retry=${boot} signOut=${signOut} />`;
   if (route[0] === 'reset') return html`<${Account} mode="reset" token=${route[1]} onDone=${(r) => arrive(r)} />`;
   if (joining && st.phase !== 'setup') {
     if (!invite) return null;
@@ -181,7 +187,7 @@ function App() {
   if (st.phase === 'offline') return html`<main class="door"><div><h1>Can't connect</h1><p>${st.message}</p><p class="hint">Sign in once on this device while online. After that, your shows open without a connection.</p><button class="primary" onClick=${boot}>Try again</button></div></main>`;
   if (st.phase === 'nostorage') return html`<main class="door"><div><h1>This browser is blocking storage</h1><p>SM Write keeps your shows on this device so they work offline. Leave private browsing or allow site data, then reload.</p></div></main>`;
   if (route[0] === 'me') return html`<div class="home"><${TopBar} user=${st.user} /><${ProfilePage} user=${st.user} onUser=${onUser} signOut=${signOut} at=${route[1]} /></div>`;
-  if (route[0] === 'admin' && st.user.isAdmin) return html`<div class="home"><${TopBar} user=${st.user} /><${AdminPage} user=${st.user} go=${go} start=${route[1]} /></div>`;
+  if (route[0] === 'admin' && st.user.isAdmin) return html`<div class="home"><${TopBar} user=${st.user} /><${AdminPage} user=${st.user} go=${go} at=${route[1]} /></div>`;
   if (route[0] === 'chat') return html`<div class="show"><${TopBar} user=${st.user} /><${ChatPage} me=${st.user} channel=${route[1] ? decodeURIComponent(route[1]) : null} /></div>`;
   if (route[0] === 'show' && route[1]) return html`<${ShowPage} key=${route[1]} id=${route[1]} tab=${route[2] || 'script'} user=${st.user} signIn=${signIn} />`;
   return html`<${Home} user=${st.user} signedOut=${st.signedOut} signIn=${signIn} onOut=${() => setSt((s) => ({ ...s, signedOut: true }))} />`;
@@ -194,4 +200,13 @@ function Root() {
   return r[0] === 'files' && r[1] ? html`<${PublicFiles} key=${r[1]} token=${r[1]} />` : html`<${App} />`;
 }
 render(html`<${Root} />`, document.getElementById('app'));
+// A hand that slips while clicking a link would start dragging it, and the click would be lost.
+addEventListener('dragstart', (e) => { if (e.target.closest?.('a')) e.preventDefault(); });
+/** A new version has arrived. Straight after opening, just show it. Later, ask, so nobody is interrupted while calling. */
+function updated() {
+  if (performance.now() < 15000 && !document.querySelector('dialog, .call') && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName)) return location.reload();
+  const el = document.createElement('div'); document.body.append(el);
+  render(html`<div class="update" role="status"><span>SM Write has been updated.</span><button class="primary" onClick=${() => location.reload()}>Reload</button><button class="ghost" aria-label="Later" onClick=${() => { render(null, el); el.remove(); }}>✕</button></div>`, el);
+}
+if (!isPublic() && 'serviceWorker' in navigator && navigator.serviceWorker.controller) navigator.serviceWorker.addEventListener('controllerchange', updated, { once: true });
 if (!isPublic() && 'serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch((e) => console.warn('Offline mode unavailable:', e));

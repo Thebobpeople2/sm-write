@@ -38,7 +38,7 @@ export function suggestNumber(cues, deptId, at) {
 export function cueLabel(cue, depts) {
   if (cue.kind === 'note') return 'Blocking';
   if (cue.kind === 'scene') return cue.name;
-  if (cue.kind === 'timer') return `${cue.number || ''} ${timeWords(cue.secs || 0)}`.trim();
+  if (cue.kind === 'timer') return waitWords(cue.secs || 0) + (cue.number ? `, ${cue.number}` : '');
   const d = depts.get(cue.dept), words = [cue.plain ? '' : d ? d.code : '?', cue.number].filter(Boolean).join(' ') || d?.name || 'Cue';
   return cue.kind === 'standby' ? `Stby ${words}` : words;
 }
@@ -78,10 +78,12 @@ export const scriptOrder = (cues) => placeCues(cues).map((x) => x.c);
 /** Things the caller says, in order. These go together on one GO, at the place of the first: cues grouped by hand
     (the same `group`), cues marked on the same words, and a cue joined to the one above it (`joined`).
     `joined: false` keeps a cue on its own.
+    Cues marked `pre` are the pre-show: they come first, before any scene. Those not written on the script are on page 0.
     Scenes come in their own order, each before the cue it was moved to, or else at the top of its first page. */
 export function buildSteps(cues, scenes = []) {
-  const calls = [], groups = new Map(); let was, prev, go;
-  for (const { c, spot } of placeCues(cues.filter((x) => x.kind !== 'note'))) {
+  const calls = [], groups = new Map(), live = cues.filter((x) => x.kind !== 'note'); let was, prev, go, early = null;
+  for (const { c, spot } of [...placeCues(live.filter((x) => x.pre)), ...placeCues(live.filter((x) => !x.pre))]) {
+    if (!c.pre && early == null) { early = calls.length; was = prev = go = undefined; }
     if (c.kind === 'timer') { // starts with the GO above it, unless it is set to be started by hand
       if (go && c.auto !== false) (go.timers ||= []).push(c); else { calls.push({ kind: 'timer', cues: [c] }); prev = null; }
       continue;
@@ -96,6 +98,7 @@ export function buildSteps(cues, scenes = []) {
   for (const s of scenes.slice().sort(byOrder)) {
     let i = s.before === 'end' ? calls.length : s.before ? calls.findIndex((x) => x.cues.some((c) => c.id === s.before)) : -1;
     if (i < 0) { i = s.page ? calls.findIndex(({ cues: [c] }) => c.page > s.page || (c.page === s.page && (s.y == null || c.y >= s.y))) : at; if (i < 0) i = calls.length; }
+    i = Math.max(i, early ?? calls.length);
     while (at < i) out.push(calls[at++]);
     out.push({ kind: 'scene', cues: [{ id: s.id, kind: 'scene', name: s.name, page: s.page || 0, y: s.y || 0, order: s.order, goto: s.page, to: s.endPage }] });
   }
@@ -125,14 +128,16 @@ export function parseTimer(text) {
   text ||= ''; const colon = /(\d+):(\d\d)(?::(\d\d))?/.exec(text), m = colon || SPOKEN.exec(text) || /\d+(?!\w)/.exec(text); if (!m) return null;
   const secs = colon ? (m[3] != null ? m[1] * 3600 + m[2] * 60 + Number(m[3]) : m[1] * 60 + Number(m[2]))
     : [...m[0].matchAll(/(\d+)\s*([hms]?)/gi)].reduce((n, [, x, u]) => n + x * ({ h: 3600, m: 60 }[u.toLowerCase()] || 1), 0);
-  const label = (text.slice(0, m.index) + ' ' + text.slice(m.index + m[0].length)).replace(/\s+/g, ' ').trim();
-  return secs > 0 && secs <= 6 * 3600 ? { secs, label: /^wait$/i.test(label) ? '' : label } : null;
+  const label = (text.slice(0, m.index).replace(/\bwait\s*$/i, '') + ' ' + text.slice(m.index + m[0].length)).replace(/\s+/g, ' ').replace(/^[\s,:]+|[\s,:]+$/g, '');
+  return secs > 0 && secs <= 6 * 3600 ? { secs, label } : null;
 }
 /** 80 is "1 minute and 20 seconds". */
 export function timeWords(secs) {
   const n = Math.round(secs), parts = [[Math.floor(n / 3600), 'hour'], [Math.floor(n / 60) % 60, 'minute'], [n % 60, 'second']].filter(([x]) => x).map(([x, w]) => `${x} ${w}${x === 1 ? '' : 's'}`);
   return parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0] || '0 seconds';
 }
+/** How a countdown is written on the script: WAIT 20 SECONDS. */
+export const waitWords = (secs) => `WAIT ${timeWords(secs).toUpperCase()}`;
 
 /** What a run recorded, in time order. */
 export const runEntries = (run) => Object.keys(run).filter((k) => k.startsWith('t:') && run[k]).map((k) => ({ key: k, at: Number(k.slice(2)), ...run[k] })).sort((a, b) => a.at - b.at);
@@ -226,7 +231,7 @@ export const csv = (rows) => rows.map((r) => r.map((v) => {
 
 /* ----- page numbers -----
    Pages are stored by their place in the PDF. `first` is the PDF page people call page 1. */
-export const pageRef = (n, first = 1) => (n >= first ? `p. ${n - first + 1}` : `front ${n}`);
+export const pageRef = (n, first = 1) => (!n ? 'Pre-show' : n >= first ? `p. ${n - first + 1}` : `front ${n}`);
 export const pageName = (n, first = 1) => (n >= first ? `Page ${n - first + 1}` : `Front ${n}`);
 export function pageRange(a, b, first = 1) {
   if (!a) return '';
