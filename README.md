@@ -15,6 +15,8 @@ Stage charts, a prompt script and show calling for a stage management team. It r
 - **Viewer links**: one link shows only the script, another shows only the files. Neither needs an account, and neither shows anything else of the show. Owners turn them on and off on the Team tab.
 - **Role templates**: admins keep a list of roles that any show's owner can bring in with a few clicks.
 - **Profiles and chat**: a picture and colour for each person, a chat for each show with people's roles, and direct messages between people who share a show. Chat needs a connection.
+- **Checklists**: jobs for before the show, intermission and after it, given to people or roles. People with view only access can tick off their own jobs and nobody else's. Ticks clear each day at 4 AM, or with Start over for a second show.
+- **Practice calling**: the Call screen without a report, along with a sound or video recording from the device or the Files tab. Save one practice as the right times, and later ones show how early or late each call was.
 - **Pre-show**: START begins the show clock and the pre-show. Announcements and house cues, added on the Call page or ticked as Pre-show on a cue, are called first, and the first scene starts with its own press.
 - **Notifications**: each person can turn them on for a phone or computer, on their profile page, to hear about new chat messages while SM Write is closed. An iPhone or iPad needs the site added to its Home Screen first. They need no setup.
 - **Admin panel**: the first account owns the site. The owner can make other people site admins, who see everyone who has signed up and every show, and can change, suspend or delete accounts, open, change or delete shows, change who is on them, make other admins and post a notice. Nobody but the owner can change, suspend or remove the owner's account, or their place on a show. Admins can't read chats they aren't part of.
@@ -73,4 +75,4 @@ The site admin can make a reset link in the admin panel. If the admin is locked 
 
 ## Tests
 
-`npm test` covers the server and shared logic. `test/e2e.mjs` and `test/e2e-more.mjs` drive the whole app in a browser (each needs Playwright, and a server on its own empty database). `test/e2e-access.mjs` starts its own server.
+`npm test` covers the server and shared logic. `test/e2e.mjs` and `test/e2e-more.mjs` drive the whole app in a browser (each needs Playwright, and a server on its own empty database). `test/e2e-access.mjs` and `test/e2e-lists.mjs` start their own server.

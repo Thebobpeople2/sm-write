@@ -143,3 +143,14 @@ test('the pre-show is called before the first scene', () => {
   assert.deepEqual(ids([pre, house], sc), ['w', 'h', 's1', 's2']); assert.deepEqual(ids(cs, [{ ...sc[0], before: 'h' }]), ['w', 'h', 'x', 's1', 'a', 'b']); assert.deepEqual(ids([cue('a', 1, 0.1)], sc), ['s1', 'a', 's2']); assert.equal(L.pageRef(0), 'Pre-show');
   const steps = L.buildSteps(cs, sc); assert.equal(L.nextStep(steps, { id: 'h', page: 0, y: 2, i: 1 }), 2);
 });
+
+test('checklist ticks last for one performance day', () => {
+  const at = (d, h) => new Date(2026, 4, d, h).getTime(), job = { done: { at: at(2, 19), by: 'Al' } };
+  assert.equal(L.jobDone(job, 0, at(2, 23)), true); assert.equal(L.jobDone(job, 0, at(3, 1)), true); assert.equal(L.jobDone(job, 0, at(3, 5)), false);
+  assert.equal(L.jobDone(job, at(2, 20), at(2, 21)), false); assert.equal(L.jobDone({}, 0, at(2, 21)), false);
+  const people = [{ id: 'a', roles: ['props'] }]; assert.equal(L.jobFor({ who: [{ t: 'r', id: 'props' }] }, 'a', people), true); assert.equal(L.jobFor({ who: [{ t: 'u', id: 'b' }] }, 'a', people), false);
+});
+test('practice calls are timed against the right times', () => {
+  const steps = ['a', 'b', 'c'].map((id) => ({ kind: 'cue', cues: [{ id }] })), run = { startedAt: 1000, base: 1000, 't:1000': { kind: 'event' }, 't:3000': { kind: 'cue', id: 'a' }, 't:9500': { kind: 'cue', id: 'b' } };
+  const rows = L.practiceRows(run, steps, { a: 2, b: 6, c: 9 }); assert.deepEqual(rows.map((r) => [r.id, r.secs, r.diff]), [['a', 2, 0], ['b', 8.5, 2.5], ['c', null, null]]);
+});

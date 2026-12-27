@@ -137,8 +137,8 @@ class ShowStore {
   get show() { return { unit: 'ft', width: 40, depth: 28, wing: 10, token: 1, title: '', ...this.get(this.id) }; }
 
   /** ops: [{id, type, patch, deleted?}]. One call is one undo step. */
-  mutate(ops, { undo = true } = {}) {
-    if (!this.canEdit || !ops.length) return;
+  mutate(ops, { undo = true, tick = false } = {}) {
+    if (!(this.canEdit || tick) || !ops.length) return; // `tick`: a checklist job, which the server also takes from people who can only view
     const inverse = [];
     for (const o of ops) {
       const rec = this.recs.get(o.id), op = { patch: {}, ...o, showId: this.id };

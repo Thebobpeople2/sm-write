@@ -47,7 +47,7 @@ export function Team({ store, user, leave }) {
 function Invite({ store, onClose }) {
   const [link, setLink] = useState(null), run = async (f) => { try { await f(); } catch (e) { toast(e.message); } };
   const make = (role) => run(async () => { const { token } = await api('POST', `/shows/${store.id}/invites`, { role }); setLink({ url: `${location.origin}/#/join/${token}`, note: `Anyone with this link can join as ${role === 'editor' ? 'an editor' : 'view only'}. It works for 14 days.` }); });
-  return html`<${Modal} title="Invite people" onClose=${onClose}><p>They make an account, and join this show.</p><div class="choices"><button onClick=${() => make('editor')}><b>Link for editors</b><small>They can change the script, cues, charts and files.</small></button><button onClick=${() => make('viewer')}><b>Link for view only</b><small>They can see the whole show and change nothing.</small></button></div>
+  return html`<${Modal} title="Invite people" onClose=${onClose}><p>They make an account, and join this show.</p><div class="choices"><button onClick=${() => make('editor')}><b>Link for editors</b><small>They can change the script, cues, charts and files.</small></button><button onClick=${() => make('viewer')}><b>Link for view only</b><small>They can see the whole show and tick off their checklist jobs, but change nothing else.</small></button></div>
     ${link && html`<${LinkBox} ...${link} />`}<footer><button class="danger-text" onClick=${() => run(async () => { await api('DELETE', `/shows/${store.id}/invites`); setLink(null); toast('All invite links for this show have stopped working.'); })}>Cancel all invite links</button></footer><//>`;
 }
 

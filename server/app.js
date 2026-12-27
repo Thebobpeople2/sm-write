@@ -12,7 +12,7 @@ const PUBLIC = path.join(ROOT, 'public');
 const NM = path.join(ROOT, 'node_modules');
 const SESSION_DAYS = 90;
 const ROLES = ['viewer', 'editor', 'owner'];
-const TYPES = new Set(['show', 'performer', 'piece', 'chart', 'script', 'dept', 'cue', 'run', 'mark', 'folder', 'file', 'scene']);
+const TYPES = new Set(['show', 'performer', 'piece', 'chart', 'script', 'dept', 'cue', 'run', 'mark', 'folder', 'file', 'scene', 'task']);
 // Types a browser can show without running anything. Everything else is stored as plain bytes and only ever downloads.
 const SAFE = new Set(['application/pdf', 'text/plain', 'image/png', 'image/jpeg', 'image/webp', 'image/gif', 'audio/mpeg', 'audio/mp4', 'audio/x-m4a', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'video/mp4', 'video/webm', 'video/quicktime']);
 const CHUNK = 1024 * 1024;
@@ -66,7 +66,7 @@ export function createApp(db, { sendPush } = {}) {
     res.set({
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
-      'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' blob: data:; worker-src 'self' blob:; connect-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'",
+      'Content-Security-Policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' blob: data:; worker-src 'self' blob:; media-src 'self' blob:; connect-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'",
     });
     next();
   });
@@ -611,6 +611,16 @@ export function createApp(db, { sendPush } = {}) {
     res.json({ records, files: (await db.q('select id from files where show_id=$1 and id = any($2::text[])', [req.params.id, want])).map((f) => f.id) });
   });
 
+  /** People with view only access can still tick off checklist jobs that are theirs, or anyone's. Nothing else. */
+  async function onlyTicks(showId, user, ops) {
+    if (!ops.every((o) => o.type === 'task' && o.deleted === undefined && Object.keys(o.patch).join() === 'done' && (o.patch.done === null || Number.isFinite(o.patch.done?.at)))) return false;
+    const jobs = new Map((await db.q("select id, data->'who' who from records where show_id=$1 and type='task' and not deleted and id = any($2::text[])", [showId, ops.map((o) => o.id)])).map((r) => [r.id, r.who]));
+    const roles = new Set((await db.q('select role_id from member_roles where show_id=$1 and user_id=$2', [showId, user.id])).map((r) => r.role_id));
+    const may = (who) => !Array.isArray(who) || !who.length || who.some((w) => (w?.t === 'u' ? w.id === user.id : roles.has(w?.id)));
+    if (!ops.every((o) => jobs.has(o.id) && may(jobs.get(o.id)))) return false;
+    for (const o of ops) if (o.patch.done) o.patch.done = { at: o.patch.done.at, by: user.name };
+    return true;
+  }
   api.post('/shows/:id/sync', member('viewer'), async (req, res) => {
     const { since = 0, clientId, ops = [] } = req.body || {}, showId = req.params.id;
     need(Number.isInteger(since) && ID.test(clientId || '') && Array.isArray(ops) && ops.length <= 500, 400, 'Bad sync request.');
@@ -619,7 +629,7 @@ export function createApp(db, { sendPush } = {}) {
         && o.patch && typeof o.patch === 'object' && !Array.isArray(o.patch), 400, 'Bad change in sync request.');
       need(JSON.stringify(o.patch).length < 200_000, 413, 'One change is too large.');
     }
-    if (ops.length && req.role === 'viewer') {
+    if (ops.length && req.role === 'viewer' && !await onlyTicks(showId, req.user, ops)) {
       return res.json({ role: req.role, rejected: true, rev: 0, records: [] });
     }
     const out = await db.tx(async (q) => {

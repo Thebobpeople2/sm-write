@@ -4,6 +4,7 @@ import { api, openLocal, wipeLocal, localShows, showCards, refreshShowList, crea
 import { Charts } from './charts.js';
 import { Script } from './script.js';
 import { Call } from './call.js';
+import { Checklists } from './checklist.js';
 import { Team, ROLE, restore, copyExample } from './team.js';
 import { Drive, PublicFiles } from './drive.js';
 import { ShowSettings, Poster, runDates } from './settings.js';
@@ -118,14 +119,14 @@ function Loaded({ store, tab, chartId, user, signIn }) {
   }, [store]);
   useEffect(() => { document.title = `${store.show.title} · SM Write`; return () => { document.title = 'SM Write'; }; }, [store.show.title]);
   if (store.gone) return html`<div class="empty"><h2>You no longer have access to this show</h2><p>It was deleted, or an owner removed you.</p><a href="#/">Back to shows</a></div>`;
-  const st = store.status, base = `#/show/${store.id}/`, tabs = [['script', 'Script'], ['charts', 'Charts'], ['call', 'Call'], ['files', 'Files'], ['team', 'Team'], ['settings', 'Settings']];
+  const st = store.status, base = `#/show/${store.id}/`, tabs = [['script', 'Script'], ['charts', 'Charts'], ['call', 'Call'], ['lists', 'Checklists'], ['files', 'Files'], ['team', 'Team'], ['settings', 'Settings']];
   return html`<div class=${'show tab-' + tab}><header class="bar"><a class="home-link" href="#/" aria-label="All shows"><img src="/icon.svg" alt="" width="26" height="26" /></a><b class="title">${store.show.title}</b>
     <nav>${tabs.map(([k, l]) => html`<a href=${base + k} aria-current=${tab === k ? 'page' : undefined}>${l}</a>`)}</nav>
     <span class=${'status ' + st.state} role="status" title=${st.error || ''}>${st.state === 'error' ? st.error : STATUS[st.state]}</span>
     ${st.state === 'signedout' && html`<button onClick=${signIn}>Sign in</button>`}
     ${store.canEdit ? html`<button class="ghost" title="Undo (Ctrl+Z)" disabled=${!store.undoStack.length} onClick=${() => store.undo()}>Undo</button><button class="ghost wide-only" title="Redo (Ctrl+Shift+Z)" disabled=${!store.redoStack.length} onClick=${() => store.redo()}>Redo</button>` : html`<span class="tag">View only</span>`}
     <button class="ghost wide-only" onClick=${() => setPrinting(true)}>Print</button><${ChatLink} /><${Me} user=${user} /></header>
-    ${tab === 'charts' ? html`<${Charts} store=${store} chartId=${chart} setChartId=${setChart} />` : tab === 'call' ? html`<${Call} store=${store} user=${user} />` : tab === 'files' ? html`<${Drive} store=${store} user=${user} />` : tab === 'settings' ? html`<${ShowSettings} store=${store} user=${user} leave=${() => go('/')} />` : tab === 'team' ? html`<${Team} store=${store} user=${user} leave=${() => go('/')} />`
+    ${tab === 'charts' ? html`<${Charts} store=${store} chartId=${chart} setChartId=${setChart} />` : tab === 'call' ? html`<${Call} store=${store} user=${user} />` : tab === 'lists' ? html`<${Checklists} store=${store} user=${user} />` : tab === 'files' ? html`<${Drive} store=${store} user=${user} />` : tab === 'settings' ? html`<${ShowSettings} store=${store} user=${user} leave=${() => go('/')} />` : tab === 'team' ? html`<${Team} store=${store} user=${user} leave=${() => go('/')} />`
     : html`<${Script} store=${store} onDownload=${() => setPrinting(true)} openChart=${(c) => { setChart(c); go(`/show/${store.id}/charts`); }} />`}
     ${printing && html`<${PrintDialog} store=${store} onClose=${() => setPrinting(false)} />`}</div>`;
 }

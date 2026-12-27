@@ -276,3 +276,15 @@ export function textLines(m) {
 }
 /** Height of a text box in points. */
 export const textTall = (m) => textLines(m).reduce((n, l) => n + l.max * TEXT_LINE, 0);
+
+/** A performance day turns over at 4 in the morning, so a late show stays on its own day. */
+export function dayStart(now) { const d = new Date(now); if (d.getHours() < 4) d.setDate(d.getDate() - 1); d.setHours(4, 0, 0, 0); return d.getTime(); }
+/** A tick counts for today's performance only, and not once the lists were started over. */
+export const jobDone = (job, reset = 0, now = Date.now()) => !!job.done && job.done.at >= Math.max(dayStart(now), reset || 0);
+export const jobFor = (job, userId, people = []) => { const roles = people.find((p) => p.id === userId)?.roles || []; return (job.who || []).some((w) => (w.t === 'u' ? w.id === userId : roles.includes(w.id))); };
+
+/** Each call of a practice run, in seconds from the start of the recording, beside the right time if there is one. */
+export function practiceRows(run, steps, right = {}) {
+  const at = new Map(runEntries(run).filter((e) => e.kind !== 'event').map((e) => [e.id, (e.at - (run.base || run.startedAt)) / 1000]));
+  return steps.map((step) => { const id = step.cues[0].id, secs = at.get(id) ?? null, r = right[id] ?? null; return { id, step, kind: step.kind, secs, right: r, diff: secs == null || r == null ? null : secs - r }; }).filter((r) => r.secs != null || r.right != null);
+}

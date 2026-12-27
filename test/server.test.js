@@ -63,6 +63,19 @@ test('edits to different fields merge, and resends are ignored', async () => {
   assert.equal((await s(viewer, 'C', 0, [])).body.records[0].deleted, true);
 });
 
+test('view only people can tick their own jobs and nothing else', async () => {
+  const s = async (c, clientId, ops) => (await c('POST', '/shows/s1/sync', { clientId, since: 0, ops })).body, job = (seq, id, patch, x) => op(seq, id, patch, { type: 'task', ...x });
+  const people = (await owner('GET', '/shows/s1/members')).body.members, vi = people.find((p) => p.name === 'vi').id, ed = people.find((p) => p.name === 'ed').id;
+  const role = async (name) => (await owner('POST', '/shows/s1/roles', { name, access: 'viewer' }), (await owner('GET', '/shows/s1/members')).body.roles.find((r) => r.name === name).id), props = await role('Props crew'), wigs = await role('Wigs');
+  await owner('PUT', `/shows/s1/members/${vi}/roles`, { roles: [props] });
+  await s(editor, 'J1', [job(1, 'j1', { text: 'Sweep', who: [{ t: 'u', id: vi }] }), job(2, 'j2', { text: 'Lamps', who: [{ t: 'u', id: ed }] }), job(3, 'j3', { text: 'Doors', who: [] }), job(4, 'j4', { text: 'Cups', who: [{ t: 'r', id: props }] }), job(5, 'j5', { text: 'Hair', who: [{ t: 'r', id: wigs }] })]);
+  let n = 0; const done = { done: { at: 5, by: 'someone else' } }, tick = (id, patch = done, x) => s(viewer, 'J2', [job(++n, id, patch, x)]);
+  for (const id of ['j1', 'j3', 'j4']) { const r = await tick(id); assert.ok(!r.rejected, id); assert.deepEqual(r.records.find((x) => x.id === id).data.done, { at: 5, by: 'vi' }); }
+  assert.ok(!(await tick('j1', { done: null })).rejected);
+  for (const [id, patch, x] of [['j2'], ['j5'], ['nope'], ['j1', { text: 'x' }], ['j1', { ...done, text: 'x' }], ['j1', done, { deleted: true }], ['j1', { done: 'yes' }], ['j1', done, { type: 'cue' }]]) assert.equal((await tick(id, patch, x)).rejected, true, id + JSON.stringify(patch));
+  const r = (await s(viewer, 'J2', [])).records; assert.equal(r.find((x) => x.id === 'j1').data.text, 'Sweep'); assert.ok(!r.some((x) => x.id === 'nope')); assert.ok(!r.find((x) => x.id === 'j2').data.done);
+});
+
 test('viewers and strangers cannot write', async () => {
   const r = (await viewer('POST', '/shows/s1/sync', { clientId: 'C', since: 0, ops: [op(1, 'c9', { name: 'x' })] })).body;
   assert.equal(r.rejected, true);
