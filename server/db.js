@@ -77,6 +77,10 @@ alter table files alter column bytes set storage external;
 alter table users add column if not exists suspend_note text;
 alter table users add column if not exists suspended_at timestamptz;
 alter table messages add column if not exists appeal text;
+alter table messages add column if not exists todo text;
+create table if not exists reminded (
+  show_id text not null references shows(id) on delete cascade,
+  day_id text not null, what text not null, primary key (show_id, day_id, what));
 alter table shows add column if not exists script_token text unique;
 alter table shows add column if not exists script_cues boolean not null default true;
 create table if not exists role_templates (id text primary key, name text not null, access text not null);

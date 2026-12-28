@@ -9,9 +9,10 @@ if (host && !process.env.DATABASE_URL && !process.env.DATA_DIR) {
 }
 const port = Number(process.env.PORT) || 3000;
 const db = await openDb();
-const server = createApp(db).listen(port, '0.0.0.0', () => {
+const app = createApp(db), server = app.listen(port, '0.0.0.0', () => {
   console.log(`SM Write is running on port ${port}, using ${process.env.DATABASE_URL ? 'PostgreSQL' : 'the built-in database in ./data'}`);
 });
+const check = () => app.locals.reminders.check(); check(); setInterval(check, 20000).unref();
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => {
   server.close(async () => { await db.close(); process.exit(0); });
   server.closeIdleConnections();

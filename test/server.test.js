@@ -6,10 +6,10 @@ import { goodAddress } from '../server/push.js';
 import * as webpush from 'web-push';
 import { createECDH, randomBytes } from 'node:crypto';
 
-let db, srv, base; const pushes = [];
+let db, app, srv, base; const pushes = [];
 before(async () => {
   db = await openDb({ dir: 'memory://', url: process.env.TEST_DATABASE_URL || '' });
-  srv = createApp(db, { sendPush: async (sub, m, o) => { if (/gone/.test(sub.endpoint)) throw Object.assign(new Error('gone'), { statusCode: 410 }); pushes.push({ to: sub.endpoint.split('/').pop(), o, ...JSON.parse(m) }); } }).listen(0);
+  app = createApp(db, { sendPush: async (sub, m, o) => { if (/gone/.test(sub.endpoint)) throw Object.assign(new Error('gone'), { statusCode: 410 }); pushes.push({ to: sub.endpoint.split('/').pop(), o, ...JSON.parse(m) }); } }); srv = app.listen(0);
   await new Promise((r) => srv.once('listening', r));
   base = `http://127.0.0.1:${srv.address().port}/api`;
 });
@@ -70,10 +70,31 @@ test('view only people can tick their own jobs and nothing else', async () => {
   await owner('PUT', `/shows/s1/members/${vi}/roles`, { roles: [props] });
   await s(editor, 'J1', [job(1, 'j1', { text: 'Sweep', who: [{ t: 'u', id: vi }] }), job(2, 'j2', { text: 'Lamps', who: [{ t: 'u', id: ed }] }), job(3, 'j3', { text: 'Doors', who: [] }), job(4, 'j4', { text: 'Cups', who: [{ t: 'r', id: props }] }), job(5, 'j5', { text: 'Hair', who: [{ t: 'r', id: wigs }] })]);
   let n = 0; const done = { done: { at: 5, by: 'someone else' } }, tick = (id, patch = done, x) => s(viewer, 'J2', [job(++n, id, patch, x)]);
-  for (const id of ['j1', 'j3', 'j4']) { const r = await tick(id); assert.ok(!r.rejected, id); assert.deepEqual(r.records.find((x) => x.id === id).data.done, { at: 5, by: 'vi' }); }
+  for (const id of ['j1', 'j3', 'j4']) { const r = await tick(id); assert.ok(!r.rejected, id); assert.deepEqual(r.records.find((x) => x.id === id).data.done, { at: 5, by: 'vi', byId: vi }); }
+  const note = { 'n:a': { at: 6, text: ' Lamp out ', by: 'fake' } }; assert.deepEqual((await tick('j1', note)).records.find((x) => x.id === 'j1').data['n:a'], { at: 6, text: 'Lamp out', by: 'vi', byId: vi });
+  await s(editor, 'J1', [job(6, 'j1', { 'n:e': { at: 7, text: 'Thanks', by: 'ed', byId: ed } })]); for (const bad of [{ 'n:e': null }, { 'n:e': { at: 8, text: 'x' } }, { 'n:b': { at: 8, text: '' } }, { 'n:b': { at: 8, text: 'x'.repeat(501) } }, {}]) assert.equal((await tick('j1', bad)).rejected, true, JSON.stringify(bad).slice(0, 60));
+  assert.ok(!(await tick('j1', { 'n:a': null })).rejected);
   assert.ok(!(await tick('j1', { done: null })).rejected);
   for (const [id, patch, x] of [['j2'], ['j5'], ['nope'], ['j1', { text: 'x' }], ['j1', { ...done, text: 'x' }], ['j1', done, { deleted: true }], ['j1', { done: 'yes' }], ['j1', done, { type: 'cue' }]]) assert.equal((await tick(id, patch, x)).rejected, true, id + JSON.stringify(patch));
   const r = (await s(viewer, 'J2', [])).records; assert.equal(r.find((x) => x.id === 'j1').data.text, 'Sweep'); assert.ok(!r.some((x) => x.id === 'nope')); assert.ok(!r.find((x) => x.id === 'j2').data.done);
+});
+
+test('checklist reminders', async () => {
+  const people = (await owner('GET', '/shows/s1/members')).body, id = (n) => people.members.find((p) => p.name === n).id, ol = id('olive'), ed = id('ed'), vi = id('vi'); assert.equal(people.sm, ol);
+  await owner('POST', '/shows', { id: 'rem', title: 'Reminder Show' }); const { token } = (await owner('POST', '/shows/rem/invites', { role: 'viewer' })).body; for (const c of [editor, viewer]) await c('POST', `/invite/${token}`, {});
+  let n = 0; const s = async (ops) => { const r = await owner('POST', '/shows/rem/sync', { clientId: 'R', since: 0, ops: ops.map((o) => ({ seq: ++n, ...o })) }); assert.ok(!r.body.rejected); await new Promise((ok) => setTimeout(ok, 150)); }, rem = app.locals.reminders;
+  const got = async (c, me) => ((await c('GET', '/chat/messages?channel=' + encodeURIComponent('dm:' + [me, ol].sort().join(':')))).body.messages || []).filter((m) => m.todo === 'rem').map((m) => m.body);
+  const u = (x) => ({ t: 'u', id: x }), t0 = Date.now() + 3 * 3600e3, task = (tid, when, text, who, x) => ({ id: tid, type: 'task', patch: { day: 'd1', when, text, who, done: null, ...x } });
+  await s([task('k1', 'pre', 'Sweep', [u(ed), u(vi)]), task('k2', 'pre', 'Already', [u(vi)], { done: { at: 1 } }), task('k3', 'mid', 'Table', [u(vi)]), task('k4', 'post', 'Lock up', []), task('k5', 'pre', 'Other day', [u(vi)], { day: 'd2' }), { id: 'd1', type: 'day', patch: { kind: 'perf', date: new Date(t0).toISOString().slice(0, 10), time: '19:30', at: t0 } }]);
+  assert.deepEqual(await got(viewer, vi), []); await rem.check(t0 - 3601e3); assert.deepEqual(await got(viewer, vi), []);
+  await rem.check(t0 - 3599e3); assert.deepEqual(await got(viewer, vi), ['Reminder Show: The show starts at 7:30 PM. Please do this first:\n• Sweep']); assert.equal((await got(editor, ed)).length, 1);
+  rem.changed(); await rem.check(t0 - 3000e3); assert.equal((await got(viewer, vi)).length, 1, 'only once');
+  await s([{ id: 'd1', type: 'day', patch: { at: t0 + 7200e3, time: '21:30' } }]); await rem.check(t0 + 3700e3); assert.match((await got(viewer, vi))[1], /9:30 PM/, 'a new time gets a new reminder'); rem.changed(); await rem.check(t0 + 9000e3); assert.equal((await got(viewer, vi)).length, 2, 'not after it started');
+  const now = Date.now(); await s([{ id: 'r1', type: 'run', patch: { startedAt: now, day: 'd1' } }]); assert.equal((await got(viewer, vi)).length, 2);
+  await s([{ id: 'r1', type: 'run', patch: { breakAt: now } }]); assert.match((await got(viewer, vi))[2], /Intermission has started.*\n• Table$/); assert.equal((await got(editor, ed)).length, 2);
+  await s([{ id: 'show', type: 'show', patch: {} }, { id: 'rem', type: 'show', patch: { todo: [u(vi)] } }, { id: 'r1', type: 'run', patch: { breakAt: null, endedAt: now } }]); await s([{ id: 'r1', type: 'run', patch: { endedAt: now + 1 } }]);
+  assert.match((await got(viewer, vi))[3], /The show is over.*\n• Lock up$/); assert.equal((await got(viewer, vi)).length, 4); assert.equal((await got(editor, ed)).length, 2, 'a job for anyone goes to people with the tab');
+  await s([{ id: 'rem', type: 'show', patch: { sm: ed } }]); assert.equal((await owner('GET', '/shows/rem/members')).body.sm, ed); await owner('DELETE', '/shows/rem');
 });
 
 test('viewers and strangers cannot write', async () => {

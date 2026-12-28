@@ -3,6 +3,8 @@ import { api, saveFile, getFile, forgetShow } from './store.js';
 import { useFileUrl } from './stage.js';
 import { pickImage, cropImage } from './image.js';
 import { Backups } from './backups.js';
+import { ListEditor, WhoPicker } from './checklist.js';
+import { Schedule } from './schedule.js';
 import { initials } from './logic.js';
 
 const date = (d, y) => new Date(d + 'T12:00').toLocaleDateString([], { month: 'short', day: 'numeric', ...(y ? { year: 'numeric' } : {}) });
@@ -15,7 +17,7 @@ export function Poster({ showId, show }) {
   return html`<div class="poster">${url ? html`<img src=${url} alt="" />` : html`<b aria-hidden="true">${initials(show.title || '?')}</b>`}</div>`;
 }
 
-export function ShowSettings({ store, user, leave }) {
+export function ShowSettings({ store, user, team, at, item, leave }) {
   useStore(store);
   const s = store.show, edit = store.canEdit, owner = store.role === 'owner', save = (patch) => store.mutate([{ id: store.id, type: 'show', patch }]);
   const POSTER = { max: 1200, ratio: 4 / 3 }, keepPicture = async (b) => { if (b) save({ poster: await saveFile(store.id, b, 'image/jpeg') }); };
@@ -30,12 +32,19 @@ export function ShowSettings({ store, user, leave }) {
     try { await api('DELETE', `/shows/${store.id}/members/${user.id}`); await forgetShow(store.id); leave(); } catch (e) { toast(e.message); }
   }
   const f = (k, label, props = {}) => html`<${Field} label=${label} maxlength="120" disabled=${!edit} value=${s[k]} onSave=${(v) => save({ [k]: v.trim() })} ...${props} />`;
-  return html`<div class="settings"><section class="about"><div><${Poster} showId=${store.id} show=${s} />${edit && html`<div class="row"><button onClick=${picture}>${s.poster ? 'Change image' : 'Add an image'}</button>${s.poster && html`<button onClick=${crop}>Crop</button><button class="danger-text" onClick=${() => save({ poster: null })}>Remove</button>`}</div>`}</div>
+  const tabs = [['', 'Details'], ['schedule', 'Schedule'], ...(edit ? [['checklists', 'Checklists']] : []), ['backups', 'Backups'], ['more', 'More']], on = tabs.some(([k]) => k === at) ? at : '', sm = team.people.find((p) => p.id === (team.people.some((x) => x.id === s.sm) ? s.sm : team.sm));
+  return html`<div class="settings show-settings"><h1>Show settings</h1><nav class="tabs" aria-label="Show settings">${tabs.map(([k, l]) => html`<a href=${`#/show/${store.id}/settings${k && '/' + k}`} aria-current=${k === on ? 'page' : undefined}>${l}</a>`)}</nav>
+    ${on === '' && html`<section class="about"><div><${Poster} showId=${store.id} show=${s} />${edit && html`<div class="row"><button onClick=${picture}>${s.poster ? 'Change image' : 'Add an image'}</button>${s.poster && html`<button onClick=${crop}>Crop</button><button class="danger-text" onClick=${() => save({ poster: null })}>Remove</button>`}</div>`}</div>
       <div><h2>About the show</h2>${f('title', 'Title', { onSave: (v) => v.trim() && save({ title: v.trim() }) })}${f('theatre', 'Theatre')}${f('director', 'Director')}
         <div class="row2">${f('opens', 'First performance', { type: 'date' })}${f('closes', 'Last performance', { type: 'date' })}</div></div></section>
-    <${Backups} store=${store} go=${(id) => { location.hash = `/show/${id}/script`; }} />
-    ${user.isAdmin && owner && html`<${ExampleBox} store=${store} />`}
-    <section><h2>${owner ? 'Delete this show' : 'Leave this show'}</h2>${owner ? html`<p class="hint">Removes it for everyone on the team.</p><div class="row"><button class="danger" onClick=${destroy}>Delete show</button></div>` : html`<p class="hint">Only an owner can delete a show.</p><div class="row"><button onClick=${quit}>Leave show</button></div>`}</section></div>`;
+      ${edit && html`<section><h2>To-Do lists</h2><label class="field"><span>Stage Manager</span><select value=${sm?.id || ''} onChange=${(e) => save({ sm: e.target.value })}>${!sm && html`<option value="">Connect to choose</option>`}${team.people.map((p) => html`<option value=${p.id}>${p.name}</option>`)}</select></label><p class="hint">Reminders come from them, and people message them when a job is done.</p>
+        <h3>Who has the To-Do tab</h3><label class="check"><input type="radio" name="todo" checked=${!s.todo} onChange=${() => save({ todo: null })} />Everyone on the show</label><label class="check"><input type="radio" name="todo" checked=${!!s.todo} onChange=${() => save({ todo: [] })} />Only people I choose</label>
+        ${s.todo && html`<${WhoPicker} team=${team} who=${s.todo} onChange=${(todo) => save({ todo })} label="People with the To-Do tab" none="Choose people" /><p class="hint">Someone you give a job also sees the tab on that day.</p>`}</section>`}`}
+    ${on === 'schedule' && html`<${Schedule} store=${store} />`}
+    ${on === 'checklists' && html`<${ListEditor} key=${item} store=${store} user=${user} team=${team} dayId=${item} />`}
+    ${on === 'backups' && html`<${Backups} store=${store} go=${(id) => { location.hash = `/show/${id}/script`; }} />`}
+    ${on === 'more' && html`${user.isAdmin && owner && html`<${ExampleBox} store=${store} />`}
+    <section><h2>${owner ? 'Delete this show' : 'Leave this show'}</h2>${owner ? html`<p class="hint">Removes it for everyone on the team.</p><div class="row"><button class="danger" onClick=${destroy}>Delete show</button></div>` : html`<p class="hint">Only an owner can delete a show.</p><div class="row"><button onClick=${quit}>Leave show</button></div>`}</section>`}</div>`;
 }
 
 /** The site admin can offer one show as the example on everyone's show list. */

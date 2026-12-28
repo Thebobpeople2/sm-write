@@ -104,7 +104,7 @@ test('countdown times are read, and one starts with the GO above it', () => {
   assert.deepEqual(['25', '1:30', 'WAIT 25 SECONDS', '2 min Curtain', 'x', '0'].map(L.parseTimer), [{ secs: 25, label: '' }, { secs: 90, label: '' }, { secs: 25, label: '' }, { secs: 120, label: 'Curtain' }, null, null]);
   for (const [c, want] of [[{ secs: 20 }, 'WAIT 20 SECONDS'], [{ secs: 80 }, 'WAIT 1 MINUTE AND 20 SECONDS'], [{ secs: 3, number: 'Curtain' }, 'WAIT 3 SECONDS, Curtain']]) { const said = L.cueLabel({ kind: 'timer', ...c }, new Map()); assert.equal(said, want); assert.deepEqual(L.parseTimer(said), { secs: c.secs, label: c.number || '' }); }
   const t = { kind: 'timer', secs: 25 }, cs = [cue('t0', 1, 0.05, t), cue('a', 1, 0.1), cue('t', 1, 0.2, t), cue('m', 1, 0.3, { ...t, auto: false }), cue('b', 1, 0.4)];
-  assert.deepEqual(L.buildSteps(cs).map((s) => [s.kind, s.cues[0].id, (s.timers || []).map((x) => x.id).join()]), [['timer', 't0', ''], ['cue', 'a', 't'], ['timer', 'm', ''], ['cue', 'b', '']]);
+  assert.deepEqual(L.buildSteps(cs).map((s) => [s.kind, s.cues[0].id, (s.timers || []).map((x) => x.id).join()]), [['timer', 't0', ''], ['cue', 'a', ''], ['timer', 't', ''], ['timer', 'm', ''], ['cue', 'b', '']]);
   const r = readCues([[{ t: 'LxQ 5', x: 0, y: 0.1, w: 0.1, h: 0.01 }, { t: 'WAIT 25 SECONDS', x: 0, y: 0.3, w: 0.1, h: 0.01 }]]); assert.deepEqual(r.cues.map((c) => [c.kind, c.secs]), [['cue', undefined], ['timer', 25]]);
 });
 test('the cue checker finds slips, and forgets the ones ignored', () => {
@@ -144,11 +144,13 @@ test('the pre-show is called before the first scene', () => {
   const steps = L.buildSteps(cs, sc); assert.equal(L.nextStep(steps, { id: 'h', page: 0, y: 2, i: 1 }), 2);
 });
 
-test('checklist ticks last for one performance day', () => {
-  const at = (d, h) => new Date(2026, 4, d, h).getTime(), job = { done: { at: at(2, 19), by: 'Al' } };
-  assert.equal(L.jobDone(job, 0, at(2, 23)), true); assert.equal(L.jobDone(job, 0, at(3, 1)), true); assert.equal(L.jobDone(job, 0, at(3, 5)), false);
-  assert.equal(L.jobDone(job, at(2, 20), at(2, 21)), false); assert.equal(L.jobDone({}, 0, at(2, 21)), false);
-  const people = [{ id: 'a', roles: ['props'] }]; assert.equal(L.jobFor({ who: [{ t: 'r', id: 'props' }] }, 'a', people), true); assert.equal(L.jobFor({ who: [{ t: 'u', id: 'b' }] }, 'a', people), false);
+test('days in the schedule', () => {
+  const at = (d, h) => new Date(2027, 0, d, h).getTime(), day = (id, date, time, kind = 'perf') => ({ id, date, time, kind, at: L.dayAt(date, time) });
+  assert.equal(L.dateKey(at(3, 19)), '2027-01-03'); assert.equal(L.dateKey(at(4, 1)), '2027-01-03'); assert.equal(L.dateKey(at(4, 5)), '2027-01-04'); assert.equal(L.nextDate('2026-12-31'), '2027-01-01');
+  const days = [day('eve', '2027-01-03', '19:30'), day('mat', '2027-01-03', '14:00'), day('next', '2027-01-04', '19:30')], now = (h, d = 3) => L.currentDay(days, at(d, h))?.id;
+  assert.deepEqual([now(9), now(15), now(18), now(1, 4), now(12, 4), now(12, 5)], ['mat', 'mat', 'eve', 'eve', 'next', undefined]);
+  const people = [{ id: 'a', roles: ['props'] }]; assert.equal(L.jobFor({ who: [{ t: 'r', id: 'props' }] }, 'a', people), true); assert.equal(L.jobFor({ who: [{ t: 'u', id: 'b' }] }, 'a', people), false); assert.equal(L.jobDay({}), 'perf');
+  const recs = new Map([['t', { id: 't', type: 'task', data: { done: { at: 1 } } }]]); assert.deepEqual(L.putBack(recs, [{ id: 't', type: 'task', data: {} }]), []);
 });
 test('practice calls are timed against the right times', () => {
   const steps = ['a', 'b', 'c'].map((id) => ({ kind: 'cue', cues: [{ id }] })), run = { startedAt: 1000, base: 1000, 't:1000': { kind: 'event' }, 't:3000': { kind: 'cue', id: 'a' }, 't:9500': { kind: 'cue', id: 'b' } };

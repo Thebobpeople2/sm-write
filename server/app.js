@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hashPassword, checkPassword, newToken, hashToken, newId } from './auth.js';
 import { byOrder } from '../public/js/logic.js';
+import { reminders, stageManager } from './reminders.js';
 import { pushSender, goodAddress } from './push.js';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -12,7 +13,7 @@ const PUBLIC = path.join(ROOT, 'public');
 const NM = path.join(ROOT, 'node_modules');
 const SESSION_DAYS = 90;
 const ROLES = ['viewer', 'editor', 'owner'];
-const TYPES = new Set(['show', 'performer', 'piece', 'chart', 'script', 'dept', 'cue', 'run', 'mark', 'folder', 'file', 'scene', 'task']);
+const TYPES = new Set(['show', 'performer', 'piece', 'chart', 'script', 'dept', 'cue', 'run', 'mark', 'folder', 'file', 'scene', 'task', 'day']);
 // Types a browser can show without running anything. Everything else is stored as plain bytes and only ever downloads.
 const SAFE = new Set(['application/pdf', 'text/plain', 'image/png', 'image/jpeg', 'image/webp', 'image/gif', 'audio/mpeg', 'audio/mp4', 'audio/x-m4a', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'video/mp4', 'video/webm', 'video/quicktime']);
 const CHUNK = 1024 * 1024;
@@ -300,7 +301,7 @@ export function createApp(db, { sendPush } = {}) {
     }
   }
   /* ----- notifications ----- Each belongs to a sign-in, so signing out, or being signed out, stops it. */
-  const push = pushSender({ db, send: sendPush }), siteUrl = (req) => 'https://' + req.host;
+  const push = pushSender({ db, send: sendPush }), siteUrl = (req) => (site = 'https://' + req.host); let site = process.env.RENDER_EXTERNAL_URL || 'https://localhost';
   api.get('/push', auth, async (req, res) => { res.json({ key: (await push.ready()).publicKey }); });
   api.post('/push', auth, async (req, res) => {
     const { endpoint, keys, shows } = req.body || {}, key = (v, min, max) => typeof v === 'string' && /^[\w-]+=*$/.test(v) && v.length >= min && v.length <= max;
@@ -313,6 +314,7 @@ export function createApp(db, { sendPush } = {}) {
   api.post('/push/test', auth, async (req, res) => { throttle('push|' + req.user.id); await push.tell(siteUrl(req), [req.user.id], { title: 'SM Write', body: 'Notifications are working.', url: '/#/chat', tag: 'test' }, { direct: true }); res.json({ ok: true }); });
   const watching = new Map(); // who has which chat on screen, so their phone stays quiet
   const isWatching = (uid, channel) => Date.now() - (watching.get(uid + '|' + channel) || 0) < 5000;
+  const remind = reminders({ db, newId, push, site: () => site, isWatching });
   async function announce(req, channel, body) {
     const direct = channel.startsWith('dm:'), me = req.user, [, a, b] = channel.split(':');
     const to = direct ? [a === me.id ? b : a] : (await db.q('select user_id from members where show_id=$1 and user_id<>$2', [a, me.id])).map((r) => r.user_id);
@@ -342,7 +344,7 @@ export function createApp(db, { sendPush } = {}) {
     const channel = String(req.query.channel || ''), before = Number.parseInt(req.query.before, 10) || 2147483647;
     await openChannel(req.user.id, channel, false);
     if (!req.query.before) { if (watching.size > 5000) watching.clear(); watching.set(req.user.id + '|' + channel, Date.now()); }
-    const rows = await db.q(`select m.seq, m.id, m.user_id, m.deleted, m.appeal, case when m.deleted then '' else m.body end body, m.created_at, u.name, u.profile
+    const rows = await db.q(`select m.seq, m.id, m.user_id, m.deleted, m.appeal, m.todo, case when m.deleted then '' else m.body end body, m.created_at, u.name, u.profile
       from messages m left join users u on u.id=m.user_id where m.channel=$1 and m.seq<$2 order by m.seq desc limit 60`, [channel, before]);
     const top = await siteOwner(), roles = channel.startsWith('show:') && await rolesOn([channel.slice(5)]);
     const roleOn = (uid) => { if (!roles) return uid === top ? 'Owner' : ''; const l = labelFor(roles, uid); return uid === top ? [...new Set([...SITE_ROLES, ...(l ? l.split(', ') : [])])].join(', ') : l; };
@@ -518,7 +520,7 @@ export function createApp(db, { sendPush } = {}) {
     const id = req.params.id, held = await db.q('select user_id, role_id from member_roles where show_id=$1', [id]);
     const members = await db.q(`select u.id, u.name, u.email, u.profile, m.role, ${ACCESS} access from members m join users u on u.id=m.user_id where m.show_id=$1 order by u.name`, [id]);
     const top = await siteOwner();
-    res.json({ members: members.map((m) => ({ ...m, site: m.id === top ? SITE_ROLES : [], roles: held.filter((h) => h.user_id === m.id).map((h) => h.role_id) })), roles: await db.q('select id, name, access from show_roles where show_id=$1 order by name', [id]) });
+    res.json({ sm: (await stageManager(db.q, id))?.id || null, members: members.map((m) => ({ ...m, site: m.id === top ? SITE_ROLES : [], roles: held.filter((h) => h.user_id === m.id).map((h) => h.role_id) })), roles: await db.q('select id, name, access from show_roles where show_id=$1 order by name', [id]) });
   });
   const readRole = (b = {}) => {
     const name = String(b.name || '').trim().slice(0, 60);
@@ -611,14 +613,16 @@ export function createApp(db, { sendPush } = {}) {
     res.json({ records, files: (await db.q('select id from files where show_id=$1 and id = any($2::text[])', [req.params.id, want])).map((f) => f.id) });
   });
 
-  /** People with view only access can still tick off checklist jobs that are theirs, or anyone's. Nothing else. */
+  /** People with view only access can still tick off checklist jobs that are theirs, or anyone's, and comment on them. Nothing else. */
   async function onlyTicks(showId, user, ops) {
-    if (!ops.every((o) => o.type === 'task' && o.deleted === undefined && Object.keys(o.patch).join() === 'done' && (o.patch.done === null || Number.isFinite(o.patch.done?.at)))) return false;
-    const jobs = new Map((await db.q("select id, data->'who' who from records where show_id=$1 and type='task' and not deleted and id = any($2::text[])", [showId, ops.map((o) => o.id)])).map((r) => [r.id, r.who]));
+    const isNote = (k) => /^n:[\w-]{1,40}$/.test(k), fine = (k, v) => (k === 'done' ? v === null || Number.isFinite(v?.at) : isNote(k) && (v === null || (Number.isFinite(v?.at) && typeof v.text === 'string' && v.text.trim() && v.text.length <= 500)));
+    if (!ops.every((o) => o.type === 'task' && o.deleted === undefined && Object.keys(o.patch).length && Object.entries(o.patch).every(([k, v]) => fine(k, v)))) return false;
+    const jobs = new Map((await db.q("select id, data from records where show_id=$1 and type='task' and not deleted and id = any($2::text[])", [showId, ops.map((o) => o.id)])).map((r) => [r.id, r.data]));
     const roles = new Set((await db.q('select role_id from member_roles where show_id=$1 and user_id=$2', [showId, user.id])).map((r) => r.role_id));
-    const may = (who) => !Array.isArray(who) || !who.length || who.some((w) => (w?.t === 'u' ? w.id === user.id : roles.has(w?.id)));
-    if (!ops.every((o) => jobs.has(o.id) && may(jobs.get(o.id)))) return false;
-    for (const o of ops) if (o.patch.done) o.patch.done = { at: o.patch.done.at, by: user.name };
+    const may = ({ who }) => !Array.isArray(who) || !who.length || who.some((w) => (w?.t === 'u' ? w.id === user.id : roles.has(w?.id)));
+    const own = (job, k) => !isNote(k) || !job[k] || job[k].byId === user.id; // someone else's comment stays as it is
+    if (!ops.every((o) => { const j = jobs.get(o.id); return j && may(j) && Object.keys(o.patch).every((k) => own(j, k)); })) return false;
+    for (const o of ops) for (const [k, v] of Object.entries(o.patch)) if (v) o.patch[k] = { at: v.at, by: user.name, byId: user.id, ...(k === 'done' ? (v.told === true ? { told: true } : {}) : { text: v.text.trim() }) };
     return true;
   }
   api.post('/shows/:id/sync', member('viewer'), async (req, res) => {
@@ -658,6 +662,8 @@ export function createApp(db, { sendPush } = {}) {
       return { rev, records };
     });
     res.json({ role: req.role, ...out });
+    if (ops.some((o) => o.type === 'day')) { remind.changed(); remind.check(); }
+    for (const id of new Set(ops.filter((o) => o.type === 'run' && (o.patch.breakAt || o.patch.endedAt)).map((o) => o.id))) remind.run(showId, id).catch((e) => console.error('Reminders failed:', e.message));
   });
 
   api.put('/shows/:id/files/:fid', member('editor'), express.raw({ type: () => true, limit: '40mb' }), async (req, res) => {
@@ -841,5 +847,6 @@ export function createApp(db, { sendPush } = {}) {
     const msg = err instanceof Fail ? err.message : err.code === '53100' || /size limit/i.test(err.message) ? 'The database is out of space. Delete some files or upgrade its plan.' : status === 413 ? 'That file is too large (40 MB maximum).' : status >= 500 ? 'Something went wrong on the server.' : 'Bad request.';
     res.status(status).json({ error: msg, ...(err instanceof Fail ? err.more : {}) });
   });
+  app.locals.reminders = remind;
   return app;
 }

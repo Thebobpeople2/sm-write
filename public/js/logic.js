@@ -81,18 +81,15 @@ export const scriptOrder = (cues) => placeCues(cues).map((x) => x.c);
     Cues marked `pre` are the pre-show: they come first, before any scene. Those not written on the script are on page 0.
     Scenes come in their own order, each before the cue it was moved to, or else at the top of its first page. */
 export function buildSteps(cues, scenes = []) {
-  const calls = [], groups = new Map(), live = cues.filter((x) => x.kind !== 'note'); let was, prev, go, early = null;
+  const calls = [], groups = new Map(), live = cues.filter((x) => x.kind !== 'note'); let was, prev, early = null;
   for (const { c, spot } of [...placeCues(live.filter((x) => x.pre)), ...placeCues(live.filter((x) => !x.pre))]) {
-    if (!c.pre && early == null) { early = calls.length; was = prev = go = undefined; }
-    if (c.kind === 'timer') { // starts with the GO above it, unless it is set to be started by hand
-      if (go && c.auto !== false) (go.timers ||= []).push(c); else { calls.push({ kind: 'timer', cues: [c] }); prev = null; }
-      continue;
-    }
+    if (!c.pre && early == null) { early = calls.length; was = prev = undefined; }
+    if (c.kind === 'timer') { calls.push({ kind: 'timer', cues: [c] }); continue; } // a step of its own: it runs, then the next one is up
     const key = c.group && c.kind + c.group;
     let call = key ? groups.get(key) : prev && prev.kind === c.kind && (c.joined ?? was === spot) && prev;
     if (call) call.cues.push(c); else calls.push(call = { kind: c.kind, cues: [c] });
     if (key) groups.set(key, call);
-    was = spot; prev = call; if (c.kind === 'cue') go = call;
+    was = spot; prev = call;
   }
   const out = []; let at = 0;
   for (const s of scenes.slice().sort(byOrder)) {
@@ -155,7 +152,7 @@ export function compareRuns(runs) {
 const alike = (a, b) => a === b || (a == null && b == null) || (a && b && typeof a === 'object' && typeof b === 'object' && Array.isArray(a) === Array.isArray(b) && [...new Set([...Object.keys(a), ...Object.keys(b)])].every((k) => alike(a[k], b[k])));
 /** The changes that take a show back to a backup. Reports and files are left as they are. */
 export function putBack(recs, backup) {
-  const skip = new Set(['run', 'file', 'folder']), then = new Map(backup.filter((r) => !skip.has(r.type)).map((r) => [r.id, r])), ops = [];
+  const skip = new Set(['run', 'file', 'folder', 'day', 'task']), then = new Map(backup.filter((r) => !skip.has(r.type)).map((r) => [r.id, r])), ops = [];
   for (const r of then.values()) {
     const now = recs.get(r.id), patch = {};
     for (const k of new Set([...Object.keys(r.data), ...Object.keys(now?.data || {})])) if (!alike(now?.data[k], r.data[k])) patch[k] = r.data[k] ?? null;
@@ -277,14 +274,22 @@ export function textLines(m) {
 /** Height of a text box in points. */
 export const textTall = (m) => textLines(m).reduce((n, l) => n + l.max * TEXT_LINE, 0);
 
-/** A performance day turns over at 4 in the morning, so a late show stays on its own day. */
-export function dayStart(now) { const d = new Date(now); if (d.getHours() < 4) d.setDate(d.getDate() - 1); d.setHours(4, 0, 0, 0); return d.getTime(); }
-/** A tick counts for today's performance only, and not once the lists were started over. */
-export const jobDone = (job, reset = 0, now = Date.now()) => !!job.done && job.done.at >= Math.max(dayStart(now), reset || 0);
+/** Today's date, such as 2027-01-03. A day turns over at 4 in the morning, so a late show stays on its own day. */
+export function dateKey(now = Date.now()) { const d = new Date(now); if (d.getHours() < 4) d.setDate(d.getDate() - 1); return ymd(d); }
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+export const dayAt = (date, time) => new Date(`${date}T${time}`).getTime();
+export function nextDate(date) { const d = new Date(date + 'T12:00'); d.setDate(d.getDate() + 1); return ymd(d); }
+export const dayName = (date) => new Date(date + 'T12:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+export const dayTime = (time) => new Date('2020-01-01T' + time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+export const sortDays = (days) => days.slice().sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time) || (a.id < b.id ? -1 : 1));
+/** The day being worked now. With two on one date, the later one takes over two hours before it starts. */
+export function currentDay(days, now = Date.now()) { const today = sortDays(days).filter((d) => d.date === dateKey(now)); return today.findLast((d) => d.at - 2 * 3600e3 <= now) || today[0] || null; }
+/** The list a job is on: a day's, or a usual list. Jobs from before there were days are the usual list for performances. */
+export const jobDay = (job) => job.day || 'perf';
 export const jobFor = (job, userId, people = []) => { const roles = people.find((p) => p.id === userId)?.roles || []; return (job.who || []).some((w) => (w.t === 'u' ? w.id === userId : roles.includes(w.id))); };
 
 /** Each call of a practice run, in seconds from the start of the recording, beside the right time if there is one. */
 export function practiceRows(run, steps, right = {}) {
   const at = new Map(runEntries(run).filter((e) => e.kind !== 'event').map((e) => [e.id, (e.at - (run.base || run.startedAt)) / 1000]));
-  return steps.map((step) => { const id = step.cues[0].id, secs = at.get(id) ?? null, r = right[id] ?? null; return { id, step, kind: step.kind, secs, right: r, diff: secs == null || r == null ? null : secs - r }; }).filter((r) => r.secs != null || r.right != null);
+  return steps.filter((s) => s.kind !== 'timer').map((step) => { const id = step.cues[0].id, secs = at.get(id) ?? null, r = right[id] ?? null; return { id, step, kind: step.kind, secs, right: r, diff: secs == null || r == null ? null : secs - r }; }).filter((r) => r.secs != null || r.right != null);
 }

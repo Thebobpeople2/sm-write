@@ -116,7 +116,7 @@ export async function copyShow(records, suffix, files) {
   const title = (records.find((r) => r.type === 'show')?.data.title || 'Show').replace(suffix, ''), store = await createShow(title + suffix), ids = new Map();
   for (const [id, blob] of got) ids.set(id, await saveFile(store.id, blob, blob.type));
   store.mutate(records.map((r) => {
-    if (r.type === 'show') { const { title, ...rest } = r.data; return { id: store.id, type: 'show', patch: { ...rest, planFile: ids.get(rest.planFile) || null, poster: ids.get(rest.poster) || null } }; }
+    if (r.type === 'show') { const { title, sm, todo, ...rest } = r.data; return { id: store.id, type: 'show', patch: { ...rest, planFile: ids.get(rest.planFile) || null, poster: ids.get(rest.poster) || null } }; }
     if (r.type === 'chart' && r.data.plan) return { id: r.id, type: 'chart', patch: { ...r.data, plan: ids.has(r.data.plan.file) ? { ...r.data.plan, file: ids.get(r.data.plan.file) } : null } };
     return { id: r.id, type: r.type, patch: r.type === 'script' || r.type === 'file' ? { ...r.data, fileId: ids.get(r.data.fileId) } : r.data };
   }), { undo: false });
