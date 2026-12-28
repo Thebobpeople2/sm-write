@@ -9,7 +9,7 @@ import { CompareRuns } from './compare.js';
 import { ListPeek } from './checklist.js';
 import { PracticeSetup, PracticeResult, Recording } from './practice.js';
 import { checkCues } from './checkcues.js';
-import { uid, pageRef, pageRange, byOrder, between, buildSteps, scriptOrder, sceneLengths, deleteCueOps, nextStep, cueLabel, clock, csv, runEntries, pausedFor, sceneMarks, mmss, currentDay, isPlace } from './logic.js';
+import { uid, pageRef, pageRange, byOrder, between, buildSteps, scriptOrder, sceneLengths, deleteCueOps, nextStep, cueLabel, clock, csv, runEntries, pausedFor, sceneMarks, mmss, currentDay, isPlace, numLook, chartName } from './logic.js';
 
 const entries = runEntries;
 const stepLabel = (s, depts) => s.cues.map((c, i) => (i && c.kind === 'standby' ? cueLabel(c, depts).replace('Stby ', '') : cueLabel(c, depts))).join(', ');
@@ -158,7 +158,7 @@ export function Call({ store, user, team }) {
   }
   const now = T(), last = run && steps[pos - 1], changed = new Map(log.filter((e) => e.kind === 'scene').map((e) => [e.id, e.at]));
   return html`<div class=${'call' + (dim ? ' dim' : '') + (showScript ? '' : ' no-script')}>
-    <section class="call-script">${doc ? html`<div class="pages" ref=${scroller}>${width > 0 && doc.ratios.map((_, i) => html`<${Page} key=${script.fileId + i} doc=${doc} n=${i + 1} width=${width} mg=${margins(store.show)} depts=${depts} cues=${cues.filter((c) => c.page === i + 1)} marks=${store.list('mark').filter((m) => m.page === i + 1)} activeIds=${activeIds} doneIds=${doneIds} scenes=${lines.filter((m) => m.page === i + 1)} />`)}</div>`
+    <section class="call-script">${doc ? html`<div class="pages" ref=${scroller}>${width > 0 && doc.ratios.map((_, i) => html`<${Page} key=${script.fileId + i} doc=${doc} n=${i + 1} width=${width} mg=${margins(store.show)} depts=${depts} cues=${cues.filter((c) => c.page === i + 1)} marks=${store.list('mark').filter((m) => m.page === i + 1)} activeIds=${activeIds} doneIds=${doneIds} scenes=${lines.filter((m) => m.page === i + 1)} look=${numLook(store.show)} />`)}</div>`
     : html`<div class="empty"><p>${error || (script ? 'Opening the script…' : 'No script in this show. Call from the list.')}</p></div>`}</section>
     <aside class="caller">
       <div class="clocks"><div><span>Show</span><b>${clock(run ? now - run.startedAt : 0)}</b></div><div><span>${!run ? 'Act' : run.breakAt ? 'Break' : preshow ? 'Pre-show' : run.actAt ? 'This act' : 'Act'}</span><b class=${run?.breakAt ? 'brk' : ''}>${clock(run ? now - (run.breakAt || run.actAt || run.startedAt) : 0)}</b></div><div><span>Time</span><b>${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</b></div></div>
@@ -173,7 +173,7 @@ export function Call({ store, user, team }) {
       ${mine && html`<div class="go-row"><button class="undo" disabled=${!pos || !!run.breakAt} onClick=${back}>Back</button><button class=${`go ${step?.kind || ''}${cnt ? ' running' : ''}`} disabled=${!step || !!run.breakAt} onClick=${advance}>${run.breakAt ? 'On break' : step?.kind === 'standby' ? 'STANDBY' : step?.kind === 'scene' ? 'NEXT' : step?.kind === 'break' ? 'BREAK' : step?.kind === 'timer' ? (cnt ? 'SKIP' : 'START') : 'GO'}</button></div>`}
       <${StepList} class="upcoming" listRef=${nowRef} steps=${steps} depts=${depts} pos=${pos} times=${changed} first=${first} onOpen=${setDetail} />
       ${!phone && !prac && (!run || store.canEdit || run.notes) && html`<${Notes} key=${run?.id || 'early'} value=${run ? run.notes : early} disabled=${!store.canEdit} onSave=${(notes) => (run ? save({ notes }) : setEarly(notes))} />`}
-      ${chart && showChart && html`<div class="mini"><${Stage} store=${store} chart=${chart} planUrl=${planUrl} /><span>${store.list('chart').slice().sort(byOrder).findIndex((c) => c.id === chart.id) + 1}. ${chart.name}</span></div>`}
+      ${chart && showChart && html`<div class="mini"><${Stage} store=${store} chart=${chart} planUrl=${planUrl} /><span>${store.list('chart').slice().sort(byOrder).findIndex((c) => c.id === chart.id) + 1}. ${chartName(chart, first)}</span></div>`}
       <div class="call-foot">${!run && html`<button onClick=${prac ? leavePractice : () => setReady(false)}>${prac ? 'Leave practice' : 'Go back'}</button>`}${mine && !prac && html`<button onClick=${toggleBreak}>${run?.breakAt ? 'Resume show' : 'Start break'}</button>`}${chart && html`<button onClick=${() => setShowChart(!showChart)}>${showChart ? 'Hide chart' : 'Show chart'}</button>`}${showScript && doc && html`<button onClick=${() => setDim(!dim)}>${dim ? 'White pages' : 'Dark pages'}</button>`}${script && (!run || mine) && html`<button onClick=${() => setShowScript(!showScript)}>${showScript ? 'Cues only' : 'Show script'}</button>`}${mine && html`<button class="danger-text" onClick=${end}>${prac ? 'End practice' : 'End run'}</button>`}</div>${showScript && html`<div class="turn">${turnBox}</div>`}
     </aside>${popups}</div>`;
 }
@@ -222,7 +222,7 @@ function StepDetails({ store, step, depts, cues, scenes, hasScript, first, onNex
   }
   return html`<${Modal} title=${stepLabel(step, depts)} onClose=${onClose}>${step.cues.map((c) => { const s = scene ? scenes.find((x) => x.id === c.id) : c, chart = !scene && c.chartId && store.get(c.chartId);
     return html`<section class="detail" key=${c.id}>${step.cues.length > 1 && html`<h3>${cueLabel(c, depts)}</h3>`}<dl>
-      ${line('Type', { cue: 'Cue', standby: 'Standby', scene: 'Scene', break: 'Intermission', timer: 'Countdown' }[c.kind])}${!scene && line('Layer', depts.get(c.dept)?.name)}${hasScript && line('Page', s?.page && (scene ? pageRange(s.page, s.endPage, first) : pageRef(s.page, first)))}${!scene && line('Description', c.text)}${chart && line('Stage chart', chart.name)}</dl>
+      ${line('Type', { cue: 'Cue', standby: 'Standby', scene: 'Scene', break: 'Intermission', timer: 'Countdown' }[c.kind])}${!scene && line('Layer', depts.get(c.dept)?.name)}${hasScript && line('Page', s?.page && (scene ? pageRange(s.page, s.endPage, first) : pageRef(s.page, first)))}${!scene && line('Description', c.text)}${chart && line('Stage chart', chartName(chart, first))}</dl>
       ${store.canEdit && !scene && !c.page && html`<${Field} label=${c.plain ? 'Announcement' : 'Number'} maxlength="80" value=${c.number} onSave=${(v) => v.trim() && store.mutate([{ id: c.id, type: 'cue', patch: { number: v.trim() } }])} />`}
       ${store.canEdit && html`<div class="row"><button class="danger-text" onClick=${() => remove(c)}>Delete ${step.cues.length > 1 ? cueLabel(c, depts) : what}</button></div>`}</section>`; })}
     ${store.canEdit && !scene && scenes.some((s) => !s.break) && step.cues[0].page > 0 && html`<label class="check"><input type="checkbox" checked=${!!step.cues[0].pre} onChange=${(e) => { const pre = e.target.checked || null; store.mutate(step.cues.map((c) => ({ id: c.id, type: 'cue', patch: { pre } }))); }} />Pre-show: call it before the first scene</label>`}

@@ -3,7 +3,7 @@
 // Sizes are in points on a page 612 points wide. Positions are shares of the page: x can go below 0
 // or above 1 into the optional margins.
 import { html } from './ui.js';
-import { cueLabel, textLines, TEXT_LINE } from './logic.js';
+import { cueLabel, textLines, TEXT_LINE, numLook } from './logic.js';
 
 export const NOTE = '#5b6770', CUE_SIZE = 11;
 const FONT = 'Arial, Helvetica, sans-serif';
@@ -16,13 +16,14 @@ const clamp = (v, a, b) => Math.min(Math.max(a, b), Math.max(a, v));
 
 let ctx;
 const measured = new Map();
-function textWidth(text) { // for a 1-unit font
-  if (!measured.has(text)) {
-    ctx ||= document.createElement('canvas').getContext('2d'); ctx.font = `100px ${FONT}`;
+export function textWidth(text, font = FONT) { // for a 1-unit font
+  const key = font === FONT ? text : font + '\n' + text;
+  if (!measured.has(key)) {
+    ctx ||= document.createElement('canvas').getContext('2d'); ctx.font = `100px ${font}`;
     if (measured.size > 4000) measured.clear();
-    measured.set(text, ctx.measureText(text).width / 100);
+    measured.set(key, ctx.measureText(text).width / 100);
   }
-  return measured.get(text);
+  return measured.get(key);
 }
 /** Cues placed by the old dot marker are shown with an end mark. */
 export const marker = (c) => (c.shape ? c : { ...c, shape: 'end', h: 0.022, y: Math.min(1, c.y + 0.009) });
@@ -52,7 +53,11 @@ export function settle(cues, depts, mg, ratio) {
   return cues.map((c) => out.get(c.id));
 }
 
-export function Overlay({ placed, marks, depts, W, h, mg, activeIds, doneIds, selected, picked, grab, onPick, draft, scenes = [], grabScene, pickedScene }) {
+/** A number in a circle, as on the script and the charts. `k` is how big a point is where it's drawn. */
+export const Bubble = ({ x, y, n, look, k, size = look.size, ring }) => html`<g transform=${`translate(${x} ${y})`}><circle r=${size * 0.95 * k} fill=${look.color} stroke=${look.border} stroke-width=${look.line * k} />${ring && html`<circle class="ring" r=${(size * 0.95 + 3) * k} fill="none" stroke="#2a7f97" stroke-width=${1.8 * k} />`}
+  <text text-anchor="middle" y=${size * 0.35 * k} font-size=${(String(n).length > 2 ? size * 0.75 : size) * k} font-weight="700" font-family=${look.font} fill=${look.ink}>${n}</text></g>`;
+
+export function Overlay({ placed, marks, depts, W, h, mg, activeIds, doneIds, selected, picked, grab, onPick, draft, scenes = [], grabScene, pickedScene, look = numLook(), glow }) {
   const X = (x) => (mg.l + x) * W, Y = (y) => y * h, on = (rec, mode) => (grab ? (e) => grab(e, rec, mode) : undefined);
   const sizer = (rec, x, y) => grab && selected === rec.id && html`<rect class="sizer" x=${x - 5} y=${y - 5} width="10" height="10" onPointerDown=${on(rec, 'size')} />`;
   const rowsOf = (rows, x, y, fs) => rows.map((r, i) => html`<tspan x=${x} y=${y + (i + 0.95) * TEXT_LINE * fs - fs * 0.12}>${r || '\u00a0'}</tspan>`);
@@ -86,6 +91,7 @@ export function Overlay({ placed, marks, depts, W, h, mg, activeIds, doneIds, se
         <rect class="txt-hit" x=${x - 3} y=${Y(m.y)} width=${w + 6} height=${tall} />
         <text font-size=${(m.size || 14) * k} fill=${m.color}>${spans}</text>${sizer(m, x + w + 3, Y(m.y) + tall)}</g>`;
     })}
+    ${marks.filter((m) => m.kind === 'num').map((m) => html`<g key=${m.id} class="num" data-mark=${m.id} data-n=${m.n} onPointerDown=${on(m, 'move')}><${Bubble} x=${X(m.x)} y=${Y(m.y)} n=${m.n} look=${look} k=${W / 612} ring=${selected === m.id || (glow != null && String(glow) === String(m.n))} /></g>`)}
     ${scenes.map((m) => { const k = W / 612, y = Y(m.y), fs = 10 * k, t = m.break ? m.name : `${m.end ? 'End of' : 'Start of'} ${m.name}`, w = textWidth(t) * fs + 10 * k, x0 = X(-mg.l), x1 = X(1 + mg.r), x = x1 - w, top = m.end ? y - fs * 1.5 : y; // an end sits above its line and a start below, so the two never collide
       return html`<g key=${m.id + m.end} class=${'scene-mark' + (m.end ? ' end' : '') + (m.break ? ' break' : '') + (pickedScene === m.id + m.end ? ' sel' : '')} data-scene=${m.id} onPointerDown=${grabScene && ((e) => grabScene(e, m))}>
       <path d=${`M${x0} ${y} H${x1}`} stroke-width=${1.6 * k} /><rect class="hit" x=${x0} y=${y - 6} width=${x1 - x0} height="12" /><rect class="flag" x=${x} y=${top} width=${w} height=${fs * 1.5} /><text x=${x + 5 * k} y=${top + fs * 1.1} font-size=${fs}>${t}</text></g>`; })}

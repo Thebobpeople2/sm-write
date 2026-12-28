@@ -1,7 +1,9 @@
 // The stage drawing, shared by the chart editor, the calling view and print.
 import { html, useState, useEffect } from './ui.js';
 import { getFile } from './store.js';
-import { initials } from './logic.js';
+import { initials, numLook, noteLook, wrapWords, chartName, TEXT_LINE } from './logic.js';
+import { textWidth, Bubble } from './overlay.js';
+import { actorLook } from './look.js';
 
 export const APRON = 4;
 export function useFileUrl(showId, fileId) {
@@ -14,6 +16,26 @@ export function useFileUrl(showId, fileId) {
   return url;
 }
 export const occupants = (chart, prefix) => Object.keys(chart || {}).filter((k) => k.startsWith(prefix) && chart[k]).map((k) => [k, chart[k]]);
+
+/** What can sit on a chart: people, set, numbers and text. */
+export const ITEM = /^[psnt]:/;
+/** A point, as on a page 612 points wide, in the chart's own measure. */
+export const pointOf = (s, chart) => chartBox(s, chart)[2] / 612;
+/** Text on a chart, laid out from its top left corner: the lines, and room for the number in front. */
+export function noteBox(t, pt, width = t.w) {
+  const fs = (t.size || 11) * pt, num = t.n ? fs * 0.8 : 0, r = num * 0.95, indent = num ? 2 * r + fs * 0.4 : 0, w = (width || 200) * pt, lh = fs * TEXT_LINE;
+  const rows = wrapWords(t.text, Math.max(fs, w - indent) / fs, (x) => textWidth(x, t.font)), off = Math.max(0, r - lh / 2);
+  return { rows, fs, lh, r, num, indent, w, off, h: Math.max(2 * r, off + rows.length * lh) };
+}
+/** Room for someone new, away from everyone already there. */
+export function freeSpot(show, taken) {
+  const r = show.token * Math.max(show.width / 40, 0.2) * 2.4;
+  for (let y = r; y < show.depth; y += r) for (let i = 0; i <= show.width / r - 1; i++) {
+    const x = (i % 2 ? 1 : -1) * Math.ceil(i / 2) * r;
+    if (Math.abs(x) <= show.width / 2 && !taken.some((t) => Math.hypot(t.x - x, t.y - y) < r * 0.95)) return { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 };
+  }
+  return { x: 0, y: 0 };
+}
 
 /** The page behind a chart: its own, or the one for every chart. `page` means it is shown whole, in place of the stage drawing. */
 export function planOf(s, chart) {
@@ -29,8 +51,8 @@ export function chartBox(s, chart, flip) {
 export const zoomBox = ([x, y, w, h], view) => (view ? [view.x - w / view.k / 2, view.y - h / view.k / 2, w / view.k, h / view.k] : [x, y, w, h]);
 
 /** x: + is stage left. y: + is upstage from the stage edge. Drawn with the audience at the bottom, or flipped. */
-export function Stage({ store, chart, prev, planUrl, flip, names, selected, focus, moved, svgRef, view, children, ...events }) {
-  const s = store.show, W = s.width, D = s.depth, G = s.wing, f = flip ? -1 : 1, unit = Math.max(W / 40, 0.2), plan = planOf(s, chart), whole = plan?.page;
+export function Stage({ store, chart, prev, planUrl, flip, names, selected, focus, moved, svgRef, view, glow, live, children, ...events }) {
+  const s = store.show, W = s.width, D = s.depth, G = s.wing, f = flip ? -1 : 1, unit = Math.max(W / 40, 0.2), plan = planOf(s, chart), whole = plan?.page, pt = pointOf(s, chart), nl = numLook(s), lit = (n) => glow != null && n != null && String(glow) === String(n);
   const X = (x) => f * x, Y = (y) => -f * y;
   const vb = chartBox(s, chart, flip);
   const step = s.unit === 'm' ? 1 : 2, line = [];
@@ -38,7 +60,7 @@ export function Stage({ store, chart, prev, planUrl, flip, names, selected, focu
   const people = new Map(store.list('performer').map((p) => [p.id, p])), pieces = new Map(store.list('piece').map((p) => [p.id, p]));
   const R = s.token * unit, at = (k, p) => moved?.[k] || p, sel = selected || new Set();
   const rect = (y0, y1, x0, x1) => ({ x: Math.min(X(x0), X(x1)), y: Math.min(Y(y0), Y(y1)), width: Math.abs(x1 - x0), height: Math.abs(y1 - y0) });
-  return html`<svg class="stage" ref=${svgRef} viewBox=${zoomBox(vb, view).join(' ')} preserveAspectRatio="xMidYMid meet" role="img" aria-label=${'Stage chart ' + (chart?.name || '')} ...${events}>
+  return html`<svg class="stage" ref=${svgRef} viewBox=${zoomBox(vb, view).join(' ')} preserveAspectRatio="xMidYMid meet" role="img" aria-label=${'Stage chart ' + chartName(chart)} ...${events}>
     <rect class=${whole ? 'sheet-white' : 'wings'} x=${vb[0]} y=${vb[1]} width=${vb[2]} height=${vb[3]} />
     ${!whole && html`<rect class="deck" ...${rect(0, D, -W / 2, W / 2)} />`}
     ${planUrl && plan && html`<g transform=${flip ? 'rotate(180)' : ''}><image href=${planUrl} x=${plan.x - plan.w / 2} y=${-plan.y - plan.w * plan.ratio} width=${plan.w} height=${plan.w * plan.ratio} opacity=${plan.opacity} /></g>`}
@@ -67,11 +89,19 @@ export function Stage({ store, chart, prev, planUrl, flip, names, selected, focu
     })}
     ${occupants(chart, 'p:').map(([k, p0]) => {
       const pf = people.get(k.slice(2)); if (!pf) return null;
-      const p = at(k, p0);
+      const p = at(k, p0), l = actorLook(pf), r = R * l.size, tag = 0.8 * Math.min(unit, Math.max(r, 0.55 * unit));
       return html`<g key=${k} data-key=${k} class=${'person' + (sel.has(k) ? ' sel' : '') + (focus && focus !== k ? ' dim' : '')} transform=${`translate(${X(p.x)} ${Y(p.y)})`}>
-        <circle r=${R} fill=${pf.color} stroke-width=${0.18 * unit} /><text class="ini" font-size=${R * 0.95} text-anchor="middle" dy=".36em">${pf.short || initials(pf.name)}</text>
-        ${names && html`<text class="name" font-size=${0.8 * unit} text-anchor="middle" y=${R + 0.85 * unit}>${pf.name}</text>`}</g>`;
+        <circle class="disc" r=${r} fill=${pf.color} stroke=${l.border} stroke-width=${0.18 * r * l.line} />${sel.has(k) && html`<circle class="ring" r=${r * (1 + 0.09 * l.line) + 0.2 * unit} stroke-width=${0.16 * unit} />`}<text class="ini" font-size=${r * 0.95 * l.ini} fill=${l.ink} style=${l.font ? { fontFamily: l.font } : {}} text-anchor="middle" dy=".36em">${pf.short || initials(pf.name)}</text>
+        ${names && html`<text class="name" font-size=${tag} text-anchor="middle" y=${r + tag * 1.06}>${pf.name}</text>`}</g>`;
     })}
+    ${occupants(chart, 't:').map(([k, p0]) => {
+      const t = { ...noteLook(), ...at(k, p0) }, b = noteBox(t, pt), x = X(t.x) - (flip ? b.w : 0), y = Y(t.y) - (flip ? b.h : 0);
+      return html`<g key=${k} data-key=${k} class=${'note' + (sel.has(k) ? ' sel' : '') + (lit(t.n) ? ' lit' : '')} transform=${`translate(${x} ${y})`}>
+        <rect class="note-hit" x=${-2 * pt} y=${-2 * pt} width=${b.w + 4 * pt} height=${b.h + 4 * pt} stroke-width=${1.4 * pt} />${t.n && html`<${Bubble} x=${b.r} y=${Math.max(b.r, b.lh / 2)} n=${t.n} look=${nl} k=${pt} size=${b.num / pt} />`}
+        <text font-size=${b.fs} fill=${t.color} style=${{ fontFamily: t.font }}>${b.rows.map((l, i) => html`<tspan x=${b.indent} y=${b.off + (i + 0.95) * b.lh - b.fs * 0.12}>${l || '\u00a0'}</tspan>`)}</text>
+        ${live && sel.has(k) && !flip && html`<rect class="note-grip" data-grip=${k} x=${b.w - 2 * pt} y=${b.h / 2 - 9 * pt} width=${8 * pt} height=${18 * pt} rx=${2 * pt} stroke-width=${1.2 * pt} />`}</g>`;
+    })}
+    ${occupants(chart, 'n:').map(([k, p0]) => { const p = at(k, p0); return html`<g key=${k} data-key=${k} class="num"><${Bubble} x=${X(p.x)} y=${Y(p.y)} n=${p.n} look=${nl} k=${pt} ring=${sel.has(k) || lit(p.n)} /></g>`; })}
     ${children?.({ X, Y, unit })}
   </svg>`;
 }

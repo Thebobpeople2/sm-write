@@ -850,7 +850,7 @@ export function createApp(db, { sendPush } = {}) {
   });
   api.put('/shows/:id/share', member('owner'), async (req, res) => { await db.q('update shows set script_cues=$2 where id=$1', [req.params.id, req.body?.cues === true]); res.json({ ok: true }); });
   /* The script link shows the script's pages and what is drawn on them. Nothing else about the show is sent. */
-  const DRAWN = { cue: ['kind', 'page', 'x', 'y', 'w', 'h', 'shape', 'lx', 'ly', 'number', 'dept', 'plain', 'size', 'secs', 'color', 'printed', 'showText', 'order'], mark: ['kind', 'page', 'x', 'y', 'w', 'h', 'text', 'fmt', 'size', 'color', 'dept', 'order'], scene: ['name', 'page', 'endPage', 'y', 'endY', 'order', 'break'], dept: ['code', 'name', 'color', 'order'] };
+  const DRAWN = { cue: ['kind', 'page', 'x', 'y', 'w', 'h', 'shape', 'lx', 'ly', 'number', 'dept', 'plain', 'size', 'secs', 'color', 'printed', 'showText', 'order'], mark: ['kind', 'page', 'x', 'y', 'w', 'h', 'text', 'fmt', 'size', 'color', 'dept', 'order', 'n'], scene: ['name', 'page', 'endPage', 'y', 'endY', 'order', 'break'], dept: ['code', 'name', 'color', 'order'] };
   const scriptLink = async (token) => {
     const [s] = await db.q('select id, title, script_cues from shows where script_token=$1', [token]); need(s, 404, 'This link was turned off or replaced. Ask your stage manager for the new one.');
     const rows = (await db.q("select id, type, data from records where show_id=$1 and not deleted and type in ('script','cue','mark','scene','dept','show')", [s.id])).map((r) => ({ ...r.data, id: r.id, type: r.type }));
@@ -859,7 +859,7 @@ export function createApp(db, { sendPush } = {}) {
   api.get('/public-script/:token', async (req, res) => {
     const { s, rows, script } = await scriptLink(req.params.token), show = rows.find((r) => r.type === 'show') || {};
     const pick = (type) => (s.script_cues ? rows.filter((r) => r.type === type).map((r) => ({ id: r.id, ...Object.fromEntries(DRAWN[type].filter((k) => r[k] != null).map((k) => [k, r[k]])), ...(type === 'cue' && (r.kind === 'note' || r.showText) ? { text: r.text } : {}) })) : []);
-    res.json({ title: s.title, script: script ? { fileId: script.fileId, format: script.format, firstPage: script.firstPage } : null, margins: s.script_cues ? { l: show.marginL || 0, r: show.marginR || 0 } : { l: 0, r: 0 }, cues: pick('cue'), marks: pick('mark'), scenes: pick('scene'), depts: pick('dept') });
+    res.json({ title: s.title, script: script ? { fileId: script.fileId, format: script.format, firstPage: script.firstPage } : null, margins: s.script_cues ? { l: show.marginL || 0, r: show.marginR || 0 } : { l: 0, r: 0 }, cues: pick('cue'), marks: pick('mark'), scenes: pick('scene'), depts: pick('dept'), numLook: s.script_cues ? show.numLook : undefined });
   });
   api.get('/public-script/:token/file', async (req, res) => { const { s, script } = await scriptLink(req.params.token); need(script, 404, 'There is no script yet.'); await sendFile(req, res, s.id, String(script.fileId), 'script', true); });
   const shared = async (token) => {

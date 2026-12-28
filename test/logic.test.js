@@ -171,3 +171,18 @@ test('practice calls are timed against the right times', () => {
   const steps = ['a', 'b', 'c'].map((id) => ({ kind: 'cue', cues: [{ id }] })), run = { startedAt: 1000, base: 1000, 't:1000': { kind: 'event' }, 't:3000': { kind: 'cue', id: 'a' }, 't:9500': { kind: 'cue', id: 'b' } };
   const rows = L.practiceRows(run, steps, { a: 2, b: 6, c: 9 }); assert.deepEqual(rows.map((r) => [r.id, r.secs, r.diff]), [['a', 2, 0], ['b', 8.5, 2.5], ['c', null, null]]);
 });
+
+test('blocking: page charts, typed page numbers and wrapped text', () => {
+  assert.deepEqual(L.TRAY, [2, 5, 7, 10, 12, 15, 17, 20, 22, 25, 27, 30, 32, 35, 37, 40]);
+  assert.deepEqual([L.typedPage('12', 5), L.typedPage('', 5), L.typedPage('x', 1), L.typedPage('-9', 5), L.shownPage(16, 5)], [16, null, null, null, 12]);
+  assert.deepEqual([L.chartName({ page: 6 }, 5), L.chartName({ page: 6, name: 'Bed' }, 5)], ['Page 2', 'Bed']);
+  const cs = [{ id: 'x', order: 1 }, { id: 'a', page: 2, order: 2, plan: { file: 'f' } }, { id: 'b', page: 5, order: 3 }], ord = (p) => L.pageOrder(cs, p);
+  assert.ok(ord(3) > 2 && ord(3) < 3 && ord(9) > 3 && ord(1) > 1 && ord(1) < 2); assert.equal(L.pageOrder([], 1), 1);
+  assert.deepEqual(L.blankPage(cs, 7, { planFile: 'own' }), { id: null, page: 7 }); assert.deepEqual(L.blankPage(cs, 7, {}).plan, { file: 'f' });
+  assert.deepEqual(L.wrapWords('one two three\n\nabcdefghij', 7, (s) => s.length), ['one two', 'three', '', 'abcdefg', 'hij']);
+  assert.deepEqual(L.buildSteps([]), []); assert.equal(L.isVisible({ kind: 'num', dept: 'note' }, new Set(['note'])), false);
+});
+test('looks for numbers and text follow what a role may change', async () => {
+  const { showKey, LOOK } = await import('../public/js/access.js'), can = (x) => ({ ...LOOK, ...x });
+  assert.deepEqual(['numLook', 'noteLook', 'token'].map((k) => [LOOK, can({ script: 2 }), can({ charts: 2 })].map((c) => showKey(c, k))), [[false, true, true], [false, false, true], [false, false, true]]);
+});

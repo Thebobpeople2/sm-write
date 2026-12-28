@@ -34,6 +34,8 @@ export const writable = (can, type) => (DRAWN.includes(type) ? can.script > 1 : 
 export function showKey(can, k) {
   if (k === 'strict') return false; // the owner's alone
   if (/^(plan[A-Z]\w*|unit|width|depth|wing|token)$/.test(k)) return can.charts > 1;
+  if (k === 'numLook') return can.charts > 1 || can.script > 1;
+  if (k === 'noteLook') return can.charts > 1;
   if (k === 'marginL' || k === 'marginR') return can.script > 1;
   return k === 'guide' ? can.call > 1 : can.settings > 0;
 }

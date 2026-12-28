@@ -4,7 +4,7 @@ import { getFile } from './store.js';
 import { loadScript } from './doc.js';
 import { imagePdf } from './imagepdf.js';
 import { Overlay, settle, margins, pageTotal } from './overlay.js';
-import { byOrder, byPlace, isVisible } from './logic.js';
+import { byOrder, byPlace, isVisible, numLook } from './logic.js';
 
 const CSS = '.lead>path,.lead>.grip{fill:none;stroke-width:1.6;stroke-opacity:.7}.lead>.clear{stroke:none}.lead text{stroke:none}.label-hit,.txt-hit{fill:none;stroke:none}.hl{fill-opacity:.55;mix-blend-mode:multiply}text{white-space:pre}';
 
@@ -20,7 +20,7 @@ export async function downloadMarked(store, script, depts, hidden, onPage) {
     if (on.length || mk.length) {
       const box = document.createElement('div');
       // Drawn at 612 wide so the line weights match the screen, then scaled up.
-      render(html`<${Overlay} placed=${settle(on, depts, mg, ratio)} marks=${mk} depts=${depts} W=${612} h=${612 * ratio} mg=${mg} />`, box);
+      render(html`<${Overlay} placed=${settle(on, depts, mg, ratio)} marks=${mk} depts=${depts} W=${612} h=${612 * ratio} mg=${mg} look=${numLook(store.show)} />`, box);
       const svg = box.querySelector('svg'); svg.setAttribute('width', c.width); svg.setAttribute('height', c.height);
       const st = document.createElementNS('http://www.w3.org/2000/svg', 'style'); st.textContent = CSS; svg.prepend(st);
       const img = new Image(); img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg)); await img.decode();

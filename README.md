@@ -15,6 +15,8 @@ Stage charts, a prompt script and show calling for a stage management team. It r
 - **Viewer links**: one link shows only the script, another shows only the files. Neither needs an account, and neither shows anything else of the show. Owners turn them on and off on the Team tab.
 - **Role templates**: admins keep a list of roles that any show's owner can bring in with a few clicks.
 - **Profiles and chat**: a picture and colour for each person, a chat for each show with people's roles, and direct messages between people who share a show. Chat needs a connection.
+- **Blocking**: click the Blocking layer to put the script beside the chart for the same page. Drag numbers from the tray onto both; the same number on both sides goes together, and numbers start again on every page. Every page starts with your own chart PDF. Text on a chart asks for its number and has its own font, size and colour. Blocking is never called as a cue.
+- **Chart pages and looks**: type the script page a chart belongs to, using the page numbers set for the script. Set the size of all actors with one scale, and give each one their own initials, colours, border, font and size, on every chart.
 - **Schedule and checklists** (Show settings): add rehearsal and performance days, and set when each day's To-Do list starts and ends. Each day has its own checklist, for before, intermission and after. New days start with a copy of the usual list, and lists copy from one day to another. Jobs go to any number of people or roles, and whoever finishes first ticks it for all of them.
 - **To-Do tab**: today's jobs for the person looking, with the time left, a progress bar, comments, and a button that messages the Stage Manager. An owner can choose, in Show settings, that jobs are only ticked while they are happening: before the show once the list starts, intermission jobs once intermission starts, and the rest once the show ends. Whoever writes the lists can open a part early, such as at a rehearsal nobody is calling.
 - **Intermission**: mark it on the script with the Scene tool, or add it to the Scenes list. When you call, it starts the break and its timer.
@@ -78,4 +80,4 @@ The site admin can make a reset link in the admin panel. If the admin is locked 
 
 ## Tests
 
-`npm test` covers the server and shared logic. `test/e2e.mjs` and `test/e2e-more.mjs` drive the whole app in a browser (each needs Playwright, and a server on its own empty database). `test/e2e-access.mjs`, `test/e2e-lists.mjs` and `test/e2e-roles.mjs` start their own server.
+`npm test` covers the server and shared logic. `test/e2e.mjs` and `test/e2e-more.mjs` drive the whole app in a browser (each needs Playwright, and a server on its own empty database). `test/e2e-access.mjs`, `test/e2e-lists.mjs`, `test/e2e-roles.mjs` and `test/e2e-blocking.mjs` start their own server.

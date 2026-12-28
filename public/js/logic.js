@@ -317,3 +317,40 @@ export function practiceRows(run, steps, right = {}) {
   const at = new Map(runEntries(run).filter((e) => e.kind !== 'event').map((e) => [e.id, (e.at - (run.base || run.startedAt)) / 1000]));
   return steps.filter((s) => s.kind !== 'timer' && s.kind !== 'break').map((step) => { const id = step.cues[0].id, secs = at.get(id) ?? null, r = right[id] ?? null; return { id, step, kind: step.kind, secs, right: r, diff: secs == null || r == null ? null : secs - r }; }).filter((r) => r.secs != null || r.right != null);
 }
+
+/* ---------- blocking: charts that belong to script pages, numbers and text ---------- */
+/** The numbers offered under the script: every 5, and the 2s and 7s between. They start again on each page. */
+export const TRAY = Array.from({ length: 41 }, (_, i) => i).filter((n) => n && (n % 5 === 0 || n % 5 === 2));
+export const FONTS = [['Arial, Helvetica, sans-serif', 'Arial'], ['Verdana, Geneva, sans-serif', 'Verdana'], ['"Trebuchet MS", Tahoma, sans-serif', 'Trebuchet'], ['"Arial Narrow", "Barlow Condensed", sans-serif', 'Narrow'], ['Impact, "Arial Black", sans-serif', 'Impact'], ['Georgia, serif', 'Georgia'], ['"Times New Roman", Times, serif', 'Times'], ['"Courier New", Courier, monospace', 'Typewriter'], ['"Comic Sans MS", "Comic Neue", cursive', 'Comic Sans'], ['"Bradley Hand", "Segoe Print", "Brush Script MT", cursive', 'Handwriting']];
+export const numLook = (show) => ({ color: '#ffffff', border: '#1f2529', ink: '#1f2529', size: 11, line: 1.2, font: FONTS[0][0], ...show?.numLook });
+export const noteLook = (show) => ({ color: '#1f2529', size: 11, font: FONTS[0][0], ...show?.noteLook });
+/** A chart without a name of its own goes by its script page. */
+export const chartName = (c, first = 1) => c?.name || (c?.page ? pageName(c.page, first) : 'Chart');
+/** What a person types for a script page, as a page of the PDF, and back. */
+export const typedPage = (v, first = 1) => { const n = Math.round(Number(v)); return String(v).trim() && Number.isFinite(n) && n + first - 1 >= 1 ? n + first - 1 : null; };
+export const shownPage = (page, first = 1) => (page ? page - first + 1 : '');
+export const chartsOn = (charts, page) => charts.filter((c) => c.page === page);
+/** Where a new chart for this page goes among the others: after the last one for this page or before it. */
+export function pageOrder(charts, page) {
+  const at = charts.findLastIndex((c) => c.page && c.page <= page), next = at < 0 ? charts.findIndex((c) => c.page > page) : at + 1;
+  return at < 0 && next < 0 ? between(charts.at(-1)?.order, null) : between(charts[at < 0 ? next - 1 : at]?.order, charts[next]?.order);
+}
+/** The chart a script page starts with: empty, on the show's own PDF. With no PDF for the whole show, it uses the nearest earlier page's. */
+export function blankPage(charts, page, show) {
+  const own = show.planFile ? null : (charts.findLast((c) => c.page && c.page < page && c.plan?.file) || charts.find((c) => c.page && c.plan?.file))?.plan;
+  return { id: null, page, ...(own ? { plan: own } : {}) };
+}
+/** Words broken into lines no wider than `max`. `wide` measures text. */
+export function wrapWords(text, max, wide) {
+  const out = [];
+  for (const row of String(text || '').split('\n')) {
+    let line = '';
+    for (const word of row.split(/(?<=\s)/)) {
+      if (line && wide((line + word).trimEnd()) > max) { out.push(line.trimEnd()); line = ''; }
+      line += word;
+      while (line.length > 1 && wide(line.trimEnd()) > max) { let n = line.length - 1; while (n > 1 && wide(line.slice(0, n)) > max) n--; out.push(line.slice(0, n)); line = line.slice(n); }
+    }
+    out.push(line.trimEnd());
+  }
+  return out;
+}
