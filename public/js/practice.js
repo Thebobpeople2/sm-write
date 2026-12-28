@@ -10,7 +10,7 @@ export function PracticeSetup({ store, onPick, onClose }) {
   async function choose() { const f = await pickFile('audio/*,video/*'); if (f) onPick({ url: URL.createObjectURL(f), name: f.name, video: f.type.startsWith('video/') }); }
   return html`<${Modal} title="Practice calling" onClose=${onClose}><p>Call the show for practice. No report is made, and nobody following along sees it. Add a recording of the show to call along with it.</p>
     <div class="choices"><button onClick=${choose}><b>Choose a recording</b><small>Sound or video from this device. It stays on this device and isn't uploaded.</small></button><button onClick=${() => onPick({})}><b>Practice without a recording</b><small>Call at your own pace.</small></button></div>
-    ${files.length > 0 && html`<h3>From the Files tab</h3><div class="row pick-rec"><select aria-label="Recording from the Files tab" value=${id} onChange=${(e) => setId(e.target.value)}>${files.map((f) => html`<option value=${f.id}>${f.name}</option>`)}</select><button onClick=${() => { const f = by.get(id); onPick({ url: `/api/shows/${store.id}/drive/${f.id}`, name: f.name, video: f.mime.startsWith('video/') }); }}>Use this</button></div>`}<//>`;
+    ${files.length > 0 && html`<h3>From the Files tab</h3><div class="row pick-rec"><select aria-label="Recording from the Files tab" value=${id} onChange=${(e) => setId(e.target.value)}>${files.map((f) => html`<option value=${f.id}>${f.name}</option>`)}</select><button onClick=${() => { const f = by.get(id) || files[0]; onPick({ url: `/api/shows/${store.id}/drive/${f.id}`, name: f.name, video: f.mime.startsWith('video/') }); }}>Use this</button></div>`}<//>`;
 }
 
 export function Recording({ rec, innerRef, onSeeked, onFail }) {

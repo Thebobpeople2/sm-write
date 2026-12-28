@@ -2,6 +2,7 @@
 //  - DATABASE_URL set: a real Postgres server (use this for anything you host)
 //  - otherwise: PGlite, Postgres compiled to run inside Node, stored in ./data
 import { mkdirSync } from 'node:fs';
+import { giveBasicRoles } from './access.js';
 
 const SCHEMA = `
 create table if not exists users (
@@ -84,6 +85,9 @@ create table if not exists reminded (
 alter table shows add column if not exists script_token text unique;
 alter table shows add column if not exists script_cues boolean not null default true;
 create table if not exists role_templates (id text primary key, name text not null, access text not null);
+alter table show_roles add column if not exists can jsonb;
+alter table role_templates add column if not exists can jsonb;
+alter table tokens add column if not exists role_id text;
 create table if not exists push_subs (
   endpoint text primary key, user_id text not null references users(id) on delete cascade,
   session_hash text not null references sessions(token_hash) on delete cascade,
@@ -127,5 +131,6 @@ export async function openDb({ url = process.env.DATABASE_URL, dir = process.env
     };
   }
   await db.exec(SCHEMA);
+  await giveBasicRoles(db);
   return db;
 }

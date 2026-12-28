@@ -37,7 +37,7 @@ export function suggestNumber(cues, deptId, at) {
 
 export function cueLabel(cue, depts) {
   if (cue.kind === 'note') return 'Blocking';
-  if (cue.kind === 'scene') return cue.name;
+  if (isPlace(cue)) return cue.name;
   if (cue.kind === 'timer') return waitWords(cue.secs || 0) + (cue.number ? `, ${cue.number}` : '');
   const d = depts.get(cue.dept), words = [cue.plain ? '' : d ? d.code : '?', cue.number].filter(Boolean).join(' ') || d?.name || 'Cue';
   return cue.kind === 'standby' ? `Stby ${words}` : words;
@@ -97,13 +97,18 @@ export function buildSteps(cues, scenes = []) {
     if (i < 0) { i = s.page ? calls.findIndex(({ cues: [c] }) => c.page > s.page || (c.page === s.page && (s.y == null || c.y >= s.y))) : at; if (i < 0) i = calls.length; }
     i = Math.max(i, early ?? calls.length);
     while (at < i) out.push(calls[at++]);
-    out.push({ kind: 'scene', cues: [{ id: s.id, kind: 'scene', name: s.name, page: s.page || 0, y: s.y || 0, order: s.order, goto: s.page, to: s.endPage }] });
+    out.push({ kind: s.break ? 'break' : 'scene', cues: [{ id: s.id, kind: s.break ? 'break' : 'scene', name: s.name, page: s.page || 0, y: s.y || 0, order: s.order, goto: s.page, to: s.endPage }] });
   }
   return [...out, ...calls.slice(at)];
 }
 
+/** Scenes and intermissions: steps that mark a place in the show, not cues. */
+export const isPlace = (s) => s.kind === 'scene' || s.kind === 'break';
+/** What the next intermission is called. */
+export const breakName = (scenes) => { const n = scenes.filter((s) => s.break).length; return n ? `Intermission ${n + 1}` : 'Intermission'; };
+
 /** Where scenes start and end on the script, for those that were marked there. */
-export const sceneMarks = (scenes) => scenes.flatMap((s) => [s.page && s.y != null && { id: s.id, name: s.name, end: false, page: s.page, y: s.y }, s.page && s.endY != null && { id: s.id, name: s.name, end: true, page: s.endPage || s.page, y: s.endY }].filter(Boolean));
+export const sceneMarks = (scenes) => scenes.flatMap((s) => [s.page && s.y != null && { id: s.id, name: s.name, end: false, ...(s.break ? { break: true } : {}), page: s.page, y: s.y }, s.page && !s.break && s.endY != null && { id: s.id, name: s.name, end: true, page: s.endPage || s.page, y: s.endY }].filter(Boolean));
 /** The change that puts a scene's start or end at a place on the script, or null if the end would come before the start. */
 export function markScene(s, end, { page, y }) {
   const last = s.endPage || s.page;
@@ -155,7 +160,7 @@ export function putBack(recs, backup) {
   const skip = new Set(['run', 'file', 'folder', 'day', 'task']), then = new Map(backup.filter((r) => !skip.has(r.type)).map((r) => [r.id, r])), ops = [];
   for (const r of then.values()) {
     const now = recs.get(r.id), patch = {};
-    for (const k of new Set([...Object.keys(r.data), ...Object.keys(now?.data || {})])) if (!alike(now?.data[k], r.data[k])) patch[k] = r.data[k] ?? null;
+    for (const k of new Set([...Object.keys(r.data), ...Object.keys(now?.data || {})])) if (!(r.type === 'show' && k === 'strict') && !alike(now?.data[k], r.data[k])) patch[k] = r.data[k] ?? null;
     if (!now || now.deleted || Object.keys(patch).length) ops.push({ id: r.id, type: r.type, patch, ...(now?.deleted ? { deleted: false } : {}) });
   }
   for (const r of recs.values()) if (!r.deleted && !skip.has(r.type) && !then.has(r.id)) ops.push({ id: r.id, type: r.type, patch: {}, deleted: true });
@@ -181,10 +186,10 @@ export function nextStep(steps, at) {
   if (!at) return 0;
   const i = steps.findIndex((s) => s.cues.some((c) => c.id === at.id));
   if (i >= 0) return i + 1;
-  if (at.kind === 'scene') return Math.min(at.i ?? 0, steps.length);
-  let j = steps.findIndex((s) => s.kind !== 'scene' && byPlace(s.cues[0], { ...at, order: Infinity }) > 0);
+  if (isPlace(at)) return Math.min(at.i ?? 0, steps.length);
+  let j = steps.findIndex((s) => !isPlace(s) && byPlace(s.cues[0], { ...at, order: Infinity }) > 0);
   if (j < 0) j = steps.length;
-  while (at.i != null && j > at.i && steps[j - 1].kind === 'scene') j--; // a scene waiting in between comes first
+  while (at.i != null && j > at.i && isPlace(steps[j - 1])) j--; // a scene waiting in between comes first
   return j;
 }
 
@@ -280,10 +285,29 @@ const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0
 export const dayAt = (date, time) => new Date(`${date}T${time}`).getTime();
 export function nextDate(date) { const d = new Date(date + 'T12:00'); d.setDate(d.getDate() + 1); return ymd(d); }
 export const dayName = (date) => new Date(date + 'T12:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
-export const dayTime = (time) => new Date('2020-01-01T' + time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-export const sortDays = (days) => days.slice().sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time) || (a.id < b.id ? -1 : 1));
-/** The day being worked now. With two on one date, the later one takes over two hours before it starts. */
-export function currentDay(days, now = Date.now()) { const today = sortDays(days).filter((d) => d.date === dateKey(now)); return today.findLast((d) => d.at - 2 * 3600e3 <= now) || today[0] || null; }
+/** When a day's To-Do list starts and ends. Days made before lists had times of their own only have the time of the show. */
+export const listTimes = (d) => (Number.isFinite(d.endAt) ? { start: d.startAt, end: d.endAt } : { start: (d.at || 0) - 3600e3, end: (d.at || 0) + 4 * 3600e3 });
+export const sortDays = (days) => days.slice().sort((a, b) => a.date.localeCompare(b.date) || listTimes(a).start - listTimes(b).start || (a.id < b.id ? -1 : 1));
+/** Days whose list belongs to today: dated today, or still running past midnight. */
+export const todayDays = (days, now = Date.now()) => sortDays(days).filter((d) => { const { start, end } = listTimes(d); return d.date === dateKey(now) || (start <= now && now <= end); });
+/** The day being worked now: the list that is on, or else the next one today, or else the last. */
+export function currentDay(days, now = Date.now()) { const today = todayDays(days, now); return today.findLast((d) => listTimes(d).start <= now && now <= listTimes(d).end) || today.find((d) => listTimes(d).start > now) || today.at(-1) || null; }
+const HOUR = 3600e3;
+/** When a part of the list opens and closes, for shows that only let jobs be ticked while they are happening.
+    `went` is what the run did, kept on the day by the server, and `open` is what someone opened by hand. */
+export function partTimes(day, when) {
+  const { start, end } = listTimes(day), w = day.went || {}, hand = day.open?.[when], ran = when === 'pre' ? Math.min(start, w.on || Infinity) : when === 'mid' ? w.mid || w.post : w.post;
+  const opens = Math.min(...[ran, hand].filter((t) => t > 0)); // Infinity when it hasn't happened
+  return { opens, closes: Math.max(end, w.post ? w.post + HOUR / 2 : w.on ? w.on + 12 * HOUR : 0, hand >= end ? hand + 2 * HOUR : 0) };
+}
+export const partOpen = (day, when, now = Date.now()) => { const { opens, closes } = partTimes(day, when); return opens <= now && now <= closes; };
+/** What a run did, to keep on its day. With an intermission on the script, only that break counts as intermission. */
+export function wentOf(runId, run, had, marked) {
+  if (!run?.startedAt) return had?.run === runId ? null : had || null;
+  if (had && had.run !== runId && had.on > run.startedAt) return had;
+  const breaks = runEntries(run).filter((e) => e.event === 'break' && (!marked || e.id)), mid = breaks[0]?.at || (!marked && run.breakAt) || (had?.run !== runId && had?.mid) || null;
+  return { run: runId, on: run.startedAt, mid, post: run.endedAt || null };
+}
 /** The list a job is on: a day's, or a usual list. Jobs from before there were days are the usual list for performances. */
 export const jobDay = (job) => job.day || 'perf';
 export const jobFor = (job, userId, people = []) => { const roles = people.find((p) => p.id === userId)?.roles || []; return (job.who || []).some((w) => (w.t === 'u' ? w.id === userId : roles.includes(w.id))); };
@@ -291,5 +315,5 @@ export const jobFor = (job, userId, people = []) => { const roles = people.find(
 /** Each call of a practice run, in seconds from the start of the recording, beside the right time if there is one. */
 export function practiceRows(run, steps, right = {}) {
   const at = new Map(runEntries(run).filter((e) => e.kind !== 'event').map((e) => [e.id, (e.at - (run.base || run.startedAt)) / 1000]));
-  return steps.filter((s) => s.kind !== 'timer').map((step) => { const id = step.cues[0].id, secs = at.get(id) ?? null, r = right[id] ?? null; return { id, step, kind: step.kind, secs, right: r, diff: secs == null || r == null ? null : secs - r }; }).filter((r) => r.secs != null || r.right != null);
+  return steps.filter((s) => s.kind !== 'timer' && s.kind !== 'break').map((step) => { const id = step.cues[0].id, secs = at.get(id) ?? null, r = right[id] ?? null; return { id, step, kind: step.kind, secs, right: r, diff: secs == null || r == null ? null : secs - r }; }).filter((r) => r.secs != null || r.right != null);
 }

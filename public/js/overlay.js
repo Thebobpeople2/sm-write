@@ -86,8 +86,8 @@ export function Overlay({ placed, marks, depts, W, h, mg, activeIds, doneIds, se
         <rect class="txt-hit" x=${x - 3} y=${Y(m.y)} width=${w + 6} height=${tall} />
         <text font-size=${(m.size || 14) * k} fill=${m.color}>${spans}</text>${sizer(m, x + w + 3, Y(m.y) + tall)}</g>`;
     })}
-    ${scenes.map((m) => { const k = W / 612, y = Y(m.y), fs = 10 * k, t = `${m.end ? 'End of' : 'Start of'} ${m.name}`, w = textWidth(t) * fs + 10 * k, x0 = X(-mg.l), x1 = X(1 + mg.r), x = x1 - w, top = m.end ? y - fs * 1.5 : y; // an end sits above its line and a start below, so the two never collide
-      return html`<g key=${m.id + m.end} class=${'scene-mark' + (m.end ? ' end' : '') + (pickedScene === m.id + m.end ? ' sel' : '')} data-scene=${m.id} onPointerDown=${grabScene && ((e) => grabScene(e, m))}>
+    ${scenes.map((m) => { const k = W / 612, y = Y(m.y), fs = 10 * k, t = m.break ? m.name : `${m.end ? 'End of' : 'Start of'} ${m.name}`, w = textWidth(t) * fs + 10 * k, x0 = X(-mg.l), x1 = X(1 + mg.r), x = x1 - w, top = m.end ? y - fs * 1.5 : y; // an end sits above its line and a start below, so the two never collide
+      return html`<g key=${m.id + m.end} class=${'scene-mark' + (m.end ? ' end' : '') + (m.break ? ' break' : '') + (pickedScene === m.id + m.end ? ' sel' : '')} data-scene=${m.id} onPointerDown=${grabScene && ((e) => grabScene(e, m))}>
       <path d=${`M${x0} ${y} H${x1}`} stroke-width=${1.6 * k} /><rect class="hit" x=${x0} y=${y - 6} width=${x1 - x0} height="12" /><rect class="flag" x=${x} y=${top} width=${w} height=${fs * 1.5} /><text x=${x + 5 * k} y=${top + fs * 1.1} font-size=${fs}>${t}</text></g>`; })}
     ${draft && html`<rect class="draft" stroke=${draft.color} fill=${draft.color} fill-opacity=${draft.solid ? 0.4 : 0} x=${X(draft.x)} y=${Y(draft.y)} width=${draft.w * W} height=${draft.h * h} />`}
   </svg>`;

@@ -1,5 +1,8 @@
-// Checklist reminders: an hour before a day in the schedule starts, when intermission starts, and when the show ends.
+// Checklist reminders: when a day's list starts, when intermission starts, and when the show ends.
 // They go out as direct messages from the Stage Manager, with a notification. To send them another way too, add it in `deliver`.
+import { everyone } from './access.js';
+import { listTimes } from '../public/js/logic.js';
+
 const HOUR = 3600e3;
 const clock12 = (t) => { const [h, m] = String(t).split(':').map(Number); return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; };
 
@@ -21,13 +24,11 @@ export function reminders({ db, newId, push, site, isWatching }) {
     const jobs = (await db.q("select data from records where show_id=$1 and type='task' and not deleted and data->>'day'=$2 and data->>'when'=$3", [showId, day.id, when])).map((r) => r.data).filter((j) => !j.done).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
     if (!(await db.q('insert into reminded values ($1,$2,$3) on conflict do nothing returning day_id', [showId, day.id, key])).length || !jobs.length) return;
     const from = await stageManager(db.q, showId); if (!from) return;
-    const [show] = await db.q("select s.title, r.data->'todo' todo from shows s left join records r on r.show_id=s.id and r.id=s.id where s.id=$1", [showId]);
-    const people = (await db.q("select m.user_id id, coalesce(array_agg(r.role_id) filter (where r.role_id is not null), '{}') roles from members m left join member_roles r on r.show_id=m.show_id and r.user_id=m.user_id where m.show_id=$1 group by m.user_id", [showId]));
+    const [show] = await db.q('select title from shows where id=$1', [showId]), people = (await everyone(db.q, showId)).filter((p) => p.can.todo); // nobody is sent to a list they can't open
     const named = (who, p) => who.some((w) => (w?.t === 'u' ? w.id === p.id : p.roles.includes(w?.id)));
-    const kind = day.kind === 'rehearsal' ? 'rehearsal' : 'show', lead = { pre: `${kind === 'show' ? 'The show' : 'Rehearsal'} starts at ${clock12(day.time)}. Please do this first:`, mid: `${kind === 'show' ? 'Intermission' : 'The break'} has started. Please do this now:`, post: `${kind === 'show' ? 'The show' : 'Rehearsal'} is over. Please do this before you go:` }[when];
+    const kind = day.kind === 'rehearsal' ? 'rehearsal' : 'show', lead = { pre: Number.isFinite(day.endAt) ? `Today's To-Do List has started, and ends at ${clock12(day.to)}. Please do this before the ${kind}:` : `${kind === 'show' ? 'The show' : 'Rehearsal'} starts at ${clock12(day.time)}. Please do this first:`, mid: `${kind === 'show' ? 'Intermission' : 'The break'} has started. Please do this now:`, post: `${kind === 'show' ? 'The show' : 'Rehearsal'} is over. Please do this before you go:` }[when];
     for (const p of people) {
-      // A job for anyone goes to the people who have the To-Do tab.
-      const mine = jobs.filter((j) => (Array.isArray(j.who) && j.who.length ? named(j.who, p) : !Array.isArray(show.todo) || named(show.todo, p)));
+      const mine = jobs.filter((j) => !Array.isArray(j.who) || !j.who.length || named(j.who, p));
       if (mine.length) await deliver(showId, from, p.id, `${show.title}: ${lead}\n${mine.map((j) => '• ' + j.text).join('\n')}`, show.title).catch((e) => console.error('Reminder not sent:', e.message));
     }
   }
@@ -40,19 +41,25 @@ export function reminders({ db, newId, push, site, isWatching }) {
     try {
       const from = new Date(now - 48 * HOUR).toISOString().slice(0, 10);
       for (const r of await db.q("select show_id, id, data from records where type='day' and not deleted and data->>'date' >= $1", [from])) {
-        const at = r.data.at; if (!Number.isFinite(at) || at <= now) continue;
-        if (at - HOUR > now) due = Math.min(due, at - HOUR); else await send(r.show_id, { ...r.data, id: r.id }, 'pre', 'pre:' + at);
+        const { start, end } = listTimes(r.data), old = !Number.isFinite(r.data.endAt), last = old ? r.data.at : end; if (!Number.isFinite(start) || !(last > now)) continue;
+        if (start > now) due = Math.min(due, start); else if (!r.data.went) await send(r.show_id, { ...r.data, id: r.id }, 'pre', 'pre:' + (old ? r.data.at : start));
       }
     } catch (e) { due = now + 60000; console.error('Reminders failed:', e.message); }
     busy = false;
   }
-  /** A run changed: its first break is intermission, and its end is the end of the show. Old news, from a computer that was offline, is left alone. */
+  /** A run changed: its intermission has started, or it has ended. Old news, from a computer that was offline, is left alone. */
   async function run(showId, runId, now = Date.now()) {
     const [r] = await db.q("select data from records where show_id=$1 and id=$2 and type='run' and not deleted", [showId, runId]); if (!r?.data.day) return;
     const [d] = await db.q("select data from records where show_id=$1 and id=$2 and type='day' and not deleted", [showId, String(r.data.day)]); if (!d) return;
     const day = { ...d.data, id: String(r.data.day) };
-    if (r.data.breakAt && !r.data.endedAt && now - r.data.breakAt < HOUR / 2) await send(showId, day, 'mid', 'mid');
+    const mid = day.went?.run === runId && day.went.mid;
+    if (mid && r.data.breakAt && !r.data.endedAt && now - mid < HOUR / 2) await send(showId, day, 'mid', 'mid');
     if (r.data.endedAt && now - r.data.endedAt < 3 * HOUR) await send(showId, day, 'post', 'post');
   }
-  return { check, run, changed: () => { due = 0; } };
+  /** Someone opened a part of the list by hand, such as at a rehearsal that isn't being called. */
+  async function opened(showId, dayId, now = Date.now()) {
+    const [d] = await db.q("select data from records where show_id=$1 and id=$2 and type='day' and not deleted", [showId, dayId]); if (!d) return;
+    for (const when of ['mid', 'post']) if (now - d.data.open?.[when] < HOUR / 2) await send(showId, { ...d.data, id: dayId }, when, when);
+  }
+  return { check, run, opened, changed: () => { due = 0; } };
 }

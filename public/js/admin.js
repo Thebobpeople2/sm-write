@@ -2,12 +2,12 @@
 import { html, useState, useEffect, Modal, Field, ask, toast, download } from './ui.js';
 import { api, openAsAdmin, forgetShow } from './store.js';
 import { Avatar, dmWith } from './profile.js';
-import { ROLE, LinkBox, RoleBox } from './team.js';
+import { LinkBox, RoleBox, roleChoices } from './team.js';
+import { canWords } from './access.js';
 import { csv } from './logic.js';
 
 export const DEFAULT_HOLD = 'Your account has been suspended. If you think this is a mistake, you can appeal below.';
 const date = (t) => (t ? new Date(t).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }) : ''), num = (n, w) => `${n} ${n === 1 ? w : w === 'person' ? 'people' : w + 's'}`;
-const ROLE_CAN = { viewer: 'View only', editor: 'Can edit' };
 const ago = (t) => { if (!t) return 'Not seen yet'; const m = (Date.now() - new Date(t)) / 60000; return m < 10 ? 'Here now' : m < 60 ? `${Math.round(m)} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `Last here ${date(t)}`; };
 const mb = (b) => (b < 1e5 ? 'under 0.1 MB' : `${(b / 1e6).toFixed(b < 1e7 ? 1 : 0)} MB`);
 
@@ -30,7 +30,7 @@ export function AdminPage({ user, go, at }) {
   return html`<main class="page-body admin">${top}
     ${(tab === 'people' || tab === 'shows') && html`<div class="admin-head"><input type="search" aria-label=${`Search ${tab}`} placeholder=${tab === 'people' ? `Search ${num(d.users.length, 'person')}` : `Search ${num(d.shows.length, 'show')}`} value=${q} onInput=${(e) => setQ(e.target.value)} />${tab === 'people' && html`<button onClick=${list}>Download list</button>`}</div>`}
     ${tab === 'people' && html`<ul class="people">${people.map((u) => html`<li key=${u.id}><button class="ghost who" aria-label=${`Manage ${u.name}`} onClick=${() => setWho(u.id)}><${Avatar} person=${u} size=${40} /><span class="grow"><b>${u.name}${u.id === user.id ? ' (you)' : ''}</b><small>${u.email}</small></span><span class="state">${standing(u) && html`<b>${standing(u)}</b>`}${u.suspended ? html`<em>${u.appeal === 'pending' ? 'Suspended, appealing' : 'Suspended'}</em>` : html`<small>${ago(u.seen)}</small>`}</span><span class="more" aria-hidden="true">›</span></button></li>`)}</ul>`}
-    ${tab === 'shows' && html`<ul class="people">${shows.map((s) => { const m = on(s.id), owners = m.filter((x) => x.role === 'owner').map((x) => name(x.userId)); return html`<li key=${s.id}><button class="ghost who" aria-label=${`Manage ${s.title}`} onClick=${() => setShow(s.id)}><${Avatar} person=${{ name: s.title }} size=${40} /><span class="grow"><b>${s.title}</b><small>${owners.length ? `Owned by ${owners.join(', ')}` : 'No owner'}</small></span><span class="state"><small>${num(m.length, 'person')}, ${num(s.cues, 'cue')}</small></span><span class="more" aria-hidden="true">›</span></button></li>`; })}</ul>`}
+    ${tab === 'shows' && html`<ul class="people">${shows.map((s) => { const m = on(s.id), owners = m.filter((x) => x.owner).map((x) => name(x.userId)); return html`<li key=${s.id}><button class="ghost who" aria-label=${`Manage ${s.title}`} onClick=${() => setShow(s.id)}><${Avatar} person=${{ name: s.title }} size=${40} /><span class="grow"><b>${s.title}</b><small>${owners.length ? `Owned by ${owners.join(', ')}` : 'No owner'}</small></span><span class="state"><small>${num(m.length, 'person')}, ${num(s.cues, 'cue')}</small></span><span class="more" aria-hidden="true">›</span></button></li>`; })}</ul>`}
     ${(tab === 'people' || tab === 'shows') && !listing.length && html`<p class="hint">Nothing matches.</p>`}
     ${tab === 'roles' && html`<${Templates} />`}
     ${tab === 'site' && html`<section><h2>Notice</h2><${Field} label="Shown to everyone above their shows. Leave it empty to show nothing." area maxlength="400" value=${d.notice} onSave=${(v) => act(() => api('PUT', '/admin/notice', { text: v }), v.trim() ? 'Notice posted.' : 'Notice taken down.')} /></section>
@@ -41,18 +41,19 @@ export function AdminPage({ user, go, at }) {
     ${one && html`<${Modal} wide title=${one.title} onClose=${() => setShow(null)}><p class="hint">Made ${date(one.made)}. ${num(one.cues, 'cue')}, ${mb(one.bytes)} of files.</p>
       <div class="row"><button class="primary" onClick=${() => open(one)}>Open show</button><button onClick=${() => open(one, 'settings')}>Edit details</button></div>
       <h3>People on this show</h3>
-      <${Members} me=${user.id} rows=${on(one.id).map((m) => { const u = d.users.find((x) => x.id === m.userId); return { ...m, label: u?.name, small: u?.email, fixed: u?.isOwner }; })} act=${act} />
-      <${Add} label="Add a person" options=${d.users.filter((u) => (!u.isOwner || u.id === user.id) && !on(one.id).some((m) => m.userId === u.id)).map((u) => [u.id, `${u.name} (${u.email})`])} add=${(uid, role) => act(() => api('PUT', `/admin/shows/${one.id}/people/${uid}`, { role }))} />
+      <${Members} me=${user.id} roles=${d.roles} rows=${on(one.id).map((m) => { const u = d.users.find((x) => x.id === m.userId); return { ...m, label: u?.name, small: u?.email, fixed: u?.isOwner }; })} act=${act} />
+      <${Add} label="Add a person" rolesFor=${() => d.roles.filter((r) => r.showId === one.id)} options=${d.users.filter((u) => (!u.isOwner || u.id === user.id) && !on(one.id).some((m) => m.userId === u.id)).map((u) => [u.id, `${u.name} (${u.email})`])} add=${(uid, role) => act(() => api('PUT', `/admin/shows/${one.id}/people/${uid}`, { role }))} />
       <h3>Delete</h3><${Line} title="Delete this show" text="Removes it for everyone. It can't be undone."><button class="danger-text" onClick=${() => kill(one)}>Delete show</button><//><//>`}</main>`;
 }
 
 /** One setting: what it is on the left, its button on the right. */
 const Line = ({ title, text, children }) => html`<div class="line"><span><b>${title}</b>${text && html`<small>${text}</small>`}</span>${children}</div>`;
-const Levels = () => Object.entries(ROLE).map(([v, l]) => html`<option value=${v}>${l}</option>`);
-const Members = ({ rows, act, me }) => (rows.length ? html`<div class="lines">${rows.map((m) => html`<${Line} key=${m.showId + m.userId} title=${m.label} text=${m.small}>${m.fixed && m.userId !== me ? html`<small>${ROLE[m.role]}</small>` : html`<select aria-label=${`Access for ${m.label}`} value=${m.role} onChange=${(e) => { const role = e.target.value; e.target.value = m.role; act(() => api('PUT', `/admin/shows/${m.showId}/people/${m.userId}`, { role })); }}><${Levels} /></select><button class="ghost" aria-label=${`Remove ${m.label}`} onClick=${async () => { if (await ask({ title: 'Remove from the show?', body: 'They lose access. Their past work stays.', action: 'Remove' })) act(() => api('DELETE', `/shows/${m.showId}/members/${m.userId}`)); }}>✕</button>`}<//>`)}</div>` : html`<p class="hint">None yet.</p>`);
-function Add({ label, options, add }) {
-  const [id, setId] = useState(''), [role, setRole] = useState('viewer');
-  return options.length > 0 && html`<form class="give" onSubmit=${async (e) => { e.preventDefault(); if (id && await add(id, role)) setId(''); }}><select aria-label=${label} value=${id} onChange=${(e) => setId(e.target.value)}><option value="">${label}…</option>${options.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><select aria-label="Access to give" value=${role} onChange=${(e) => setRole(e.target.value)}><${Levels} /></select><button disabled=${!id}>Add</button></form>`;
+const Levels = ({ roles }) => [['owner', 'Owner'], ...roleChoices(roles)].map(([v, l]) => html`<option value=${v}>${l}</option>`);
+const holds = (m) => (m.owner ? 'owner' : m.roles.length > 1 ? 'several' : m.roles[0] || 'none');
+const Members = ({ rows, act, me, roles }) => (rows.length ? html`<div class="lines">${rows.map((m) => html`<${Line} key=${m.showId + m.userId} title=${m.label} text=${m.small}>${m.fixed && m.userId !== me ? html`<small>${m.owner ? 'Owner' : roles.filter((r) => m.roles.includes(r.id)).map((r) => r.name).join(', ') || 'No role yet'}</small>` : html`<select aria-label=${`Role for ${m.label}`} value=${holds(m)} onChange=${(e) => { const role = e.target.value; e.target.value = holds(m); act(() => api('PUT', `/admin/shows/${m.showId}/people/${m.userId}`, { role })); }}>${holds(m) === 'several' && html`<option value="several" disabled>Several roles</option>`}<${Levels} roles=${roles.filter((r) => r.showId === m.showId)} /></select><button class="ghost" aria-label=${`Remove ${m.label}`} onClick=${async () => { if (await ask({ title: 'Remove from the show?', body: 'They lose access. Their past work stays.', action: 'Remove' })) act(() => api('DELETE', `/shows/${m.showId}/members/${m.userId}`)); }}>✕</button>`}<//>`)}</div>` : html`<p class="hint">None yet.</p>`);
+function Add({ label, options, add, rolesFor }) {
+  const [id, setId] = useState(''), [role, setRole] = useState('none'), roles = rolesFor(id), known = role === 'owner' || roleChoices(roles).some(([v]) => v === role) ? role : 'none';
+  return options.length > 0 && html`<form class="give" onSubmit=${async (e) => { e.preventDefault(); if (id && await add(id, known)) setId(''); }}><select aria-label=${label} value=${id} onChange=${(e) => setId(e.target.value)}><option value="">${label}…</option>${options.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><select aria-label="Role to give" value=${known} onChange=${(e) => setRole(e.target.value)}><${Levels} roles=${roles} /></select><button disabled=${!id}>Add</button></form>`;
 }
 
 /** Roles that every show can bring in from its Team page. */
@@ -61,7 +62,7 @@ function Templates() {
   const load = () => api('GET', '/role-templates').then((r) => { setList(r.roles); setErr(''); }).catch((e) => setErr(e.message)); useEffect(() => { load(); }, []);
   const act = async (f) => { try { await f(); await load(); setBox(null); } catch (e) { toast(e.message); } };
   return html`<section><div class="team-head"><p class="hint">Roles any show's owner can bring in from the show's Team page. Changing one here doesn't change shows that already have it.</p><button class="primary" onClick=${() => setBox({})}>Add roles</button></div>
-    ${err && html`<p class="hint">${err}</p>`}${list && (list.length ? html`<ul class="role-rows">${list.map((r) => html`<li key=${r.id}><span><b>${r.name}</b><small>${ROLE_CAN[r.access]}</small></span><button aria-label=${`Edit ${r.name}`} onClick=${() => setBox(r)}>Edit</button></li>`)}</ul>` : html`<p>No templates yet.</p>`)}
+    ${err && html`<p class="hint">${err}</p>`}${list && (list.length ? html`<ul class="role-rows">${list.map((r) => html`<li key=${r.id}><span><b>${r.name}</b><small>${canWords(r.can)}</small></span><button aria-label=${`Edit ${r.name}`} onClick=${() => setBox(r)}>Edit</button></li>`)}</ul>` : html`<p>No templates yet.</p>`)}
     ${box && html`<${RoleBox} role=${box} many onSave=${(v) => act(() => (box.id ? api('PUT', '/admin/role-templates/' + box.id, v) : api('POST', '/admin/role-templates', v)))} onDelete=${box.id && (() => act(() => api('DELETE', '/admin/role-templates/' + box.id)))} onClose=${() => setBox(null)} />`}</section>`;
 }
 
@@ -85,8 +86,8 @@ function Person({ person: u, me, d, act, close }) {
     <div class="card-top"><${Avatar} person=${u} size=${56} /><div><b>${standing(u) || 'Member'}</b><p class="hint">Joined ${date(u.joined)}. ${ago(u.seen)}.</p></div></div>
     ${u.suspended && html`<div class="held-note"><b>Suspended</b><p>${u.suspendNote || DEFAULT_HOLD}</p>${u.appeal && html`<p class="hint">${{ pending: asOwner ? 'They have appealed.' : 'They have appealed to the site owner.', rejected: 'Their appeal was rejected.', approved: 'Their appeal was approved.' }[u.appeal]}</p>`}<div class="row"><button onClick=${() => put({ suspended: false }, `${u.name} can use the site again.`)}>Let back in</button><button onClick=${() => setHolding(true)}>Edit message</button>${u.appeal && asOwner && html`<a class="button" href=${dmWith(me, u.id)}>Read the appeal</a>`}</div></div>`}
     ${locked ? html`<p class="hint">${u.email}</p><p>This is the site owner. Nobody else can change, suspend or remove this account.</p>` : html`<div class="row2"><${Field} label="Name" maxlength="80" value=${u.name} onSave=${(v) => put({ name: v }, 'Saved.')} /><${Field} label="Email, used to sign in" type="email" maxlength="200" value=${u.email} onSave=${(v) => put({ email: v }, 'Saved.')} /></div>`}
-    <h3>Shows</h3><${Members} me=${me} rows=${mine.map((m) => ({ ...m, label: title(m.showId), fixed: u.isOwner }))} act=${act} />
-    ${!locked && html`<${Add} label="Add to a show" options=${d.shows.filter((s) => !mine.some((m) => m.showId === s.id)).map((s) => [s.id, s.title])} add=${(sid, role) => act(() => api('PUT', `/admin/shows/${sid}/people/${u.id}`, { role }))} />
+    <h3>Shows</h3><${Members} me=${me} roles=${d.roles} rows=${mine.map((m) => ({ ...m, label: title(m.showId), fixed: u.isOwner }))} act=${act} />
+    ${!locked && html`<${Add} label="Add to a show" rolesFor=${(id) => d.roles.filter((r) => r.showId === id)} options=${d.shows.filter((s) => !mine.some((m) => m.showId === s.id)).map((s) => [s.id, s.title])} add=${(sid, role) => act(() => api('PUT', `/admin/shows/${sid}/people/${u.id}`, { role }))} />
       <h3>Account</h3><div class="lines">
       ${!self && html`<${Line} title="Site admin" text=${u.isAdmin ? 'Can use this admin panel.' : 'Would let them use this admin panel.'}><button onClick=${makeAdmin}>${u.isAdmin ? 'Remove admin' : 'Make admin'}</button><//>`}
       <${Line} title="Password" text="Make a link that lets them choose a new one."><button onClick=${reset}>Password reset link</button><//>

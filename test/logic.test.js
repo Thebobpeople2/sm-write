@@ -144,11 +144,26 @@ test('the pre-show is called before the first scene', () => {
   const steps = L.buildSteps(cs, sc); assert.equal(L.nextStep(steps, { id: 'h', page: 0, y: 2, i: 1 }), 2);
 });
 
+test('an intermission is a step of its own, marked at one place', () => {
+  const c = (id, page) => ({ id, kind: 'cue', page, y: 0.5, dept: 'd', number: id }), scenes = [{ id: 's1', name: 'One', page: 1, y: 0, order: 1 }, { id: 'i', name: 'Intermission', break: true, page: 2, y: 0.2, endY: 0.9, order: 2 }, { id: 's2', name: 'Two', page: 2, y: 0.3, order: 3 }], steps = L.buildSteps([c('a', 1), c('b', 2)], scenes);
+  assert.deepEqual(steps.map((s) => s.kind), ['scene', 'cue', 'break', 'scene', 'cue']); assert.equal(L.nextStep(steps, { id: 'gone', kind: 'break', i: 2 }), 2); assert.equal(L.cueLabel(steps[2].cues[0], new Map()), 'Intermission');
+  assert.deepEqual(L.sceneMarks(scenes).filter((m) => m.id === 'i').map((m) => m.end), [false]); assert.equal(L.breakName(scenes), 'Intermission 2'); assert.equal(L.breakName([]), 'Intermission');
+  assert.ok(!L.practiceRows({ startedAt: 0 }, steps, { i: 4 }).length);
+});
+
+test('when each part of a list is open', () => {
+  const H = 3600e3, d = { startAt: 10 * H, endAt: 15 * H }, on = (x, when, h) => L.partOpen({ ...d, ...x }, when, h * H);
+  assert.deepEqual([9, 10, 15, 16].map((h) => on({}, 'pre', h)), [false, true, true, false]); assert.equal(on({}, 'mid', 12), false); assert.equal(on({}, 'post', 12), false);
+  assert.equal(on({ went: { on: 11 * H } }, 'pre', 17), true, 'a show that runs late keeps its list open'); assert.equal(on({ went: { on: 9 * H } }, 'pre', 9.5), true);
+  const over = { went: { on: 11 * H, mid: 12 * H, post: 16 * H } }; assert.deepEqual([11, 12, 16.4, 16.6].map((h) => on(over, 'mid', h)), [false, true, true, false]); assert.deepEqual([15, 16.4, 16.6].map((h) => on(over, 'post', h)), [false, true, false]);
+  assert.equal(on({ went: { on: 11 * H, post: 14 * H } }, 'mid', 14.5), true, 'without an intermission its jobs open at the end'); assert.equal(on({ open: { post: 15.5 * H } }, 'post', 17), true); assert.equal(on({ open: { post: 15.5 * H } }, 'pre', 17), false);
+});
+
 test('days in the schedule', () => {
   const at = (d, h) => new Date(2027, 0, d, h).getTime(), day = (id, date, time, kind = 'perf') => ({ id, date, time, kind, at: L.dayAt(date, time) });
   assert.equal(L.dateKey(at(3, 19)), '2027-01-03'); assert.equal(L.dateKey(at(4, 1)), '2027-01-03'); assert.equal(L.dateKey(at(4, 5)), '2027-01-04'); assert.equal(L.nextDate('2026-12-31'), '2027-01-01');
   const days = [day('eve', '2027-01-03', '19:30'), day('mat', '2027-01-03', '14:00'), day('next', '2027-01-04', '19:30')], now = (h, d = 3) => L.currentDay(days, at(d, h))?.id;
-  assert.deepEqual([now(9), now(15), now(18), now(1, 4), now(12, 4), now(12, 5)], ['mat', 'mat', 'eve', 'eve', 'next', undefined]);
+  assert.deepEqual([now(9), now(15), now(19), now(1, 4), now(12, 4), now(12, 5)], ['mat', 'mat', 'eve', 'eve', 'next', undefined]);
   const people = [{ id: 'a', roles: ['props'] }]; assert.equal(L.jobFor({ who: [{ t: 'r', id: 'props' }] }, 'a', people), true); assert.equal(L.jobFor({ who: [{ t: 'u', id: 'b' }] }, 'a', people), false); assert.equal(L.jobDay({}), 'perf');
   const recs = new Map([['t', { id: 't', type: 'task', data: { done: { at: 1 } } }]]); assert.deepEqual(L.putBack(recs, [{ id: 't', type: 'task', data: {} }]), []);
 });

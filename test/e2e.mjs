@@ -66,7 +66,7 @@ await a.getByPlaceholder(/Add a name/).fill('Una, Kit Marlow'); await a.keyboard
 await saved(a);
 
 await a.getByRole('link', { name: 'Team' }).click(); const links = [];
-await btn(a, 'Invite people').click(); for (const l of [/^Link for editors/, /^Link for view only/]) { const old = links.at(-1); await a.getByRole('button', { name: l }).click(); await a.waitForFunction((o) => { const v = document.querySelector('dialog .linkbox input')?.value; return v && v !== o; }, old); links.push(await a.locator('dialog .linkbox input').inputValue()); }
+await btn(a, 'Invite people').click(); for (const l of ['editor', 'viewer']) { await a.locator('dialog').getByLabel('Role').selectOption(l); await btn(a, 'Make a link').click(); links.push(await a.locator('dialog .linkbox input').inputValue()); }
 await btn(a, 'Close').click();
 await shot(a, '4-team');
 const people = [];

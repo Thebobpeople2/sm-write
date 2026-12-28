@@ -4,7 +4,9 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hashPassword, checkPassword, newToken, hashToken, newId } from './auth.js';
-import { byOrder } from '../public/js/logic.js';
+import { byOrder, jobDay, partOpen, wentOf } from '../public/js/logic.js';
+import { EVERYTHING, NOTHING, readCan, readable, writable, showKey, scopeOf, changes, full } from '../public/js/access.js';
+import { BASIC, canOf, accessWord, everyone, showsOf, onShow, basicRole } from './access.js';
 import { reminders, stageManager } from './reminders.js';
 import { pushSender, goodAddress } from './push.js';
 
@@ -12,7 +14,6 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = path.join(ROOT, 'public');
 const NM = path.join(ROOT, 'node_modules');
 const SESSION_DAYS = 90;
-const ROLES = ['viewer', 'editor', 'owner'];
 const TYPES = new Set(['show', 'performer', 'piece', 'chart', 'script', 'dept', 'cue', 'run', 'mark', 'folder', 'file', 'scene', 'task', 'day']);
 // Types a browser can show without running anything. Everything else is stored as plain bytes and only ever downloads.
 const SAFE = new Set(['application/pdf', 'text/plain', 'image/png', 'image/jpeg', 'image/webp', 'image/gif', 'audio/mpeg', 'audio/mp4', 'audio/x-m4a', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'video/mp4', 'video/webm', 'video/quicktime']);
@@ -118,21 +119,20 @@ export function createApp(db, { sendPush } = {}) {
     return { email, name, password };
   }
   function checkNewPassword(p) { need(typeof p === 'string' && p.length >= 8 && p.length <= 200, 400, 'Use a password of at least 8 characters.'); }
-  // What someone may do: their own access, or editing if any role they hold gives it.
-  const ACCESS = `case when m.role='viewer' and exists (select 1 from member_roles mr join show_roles r on r.id=mr.role_id
-    where mr.show_id=m.show_id and mr.user_id=m.user_id and r.access='editor') then 'editor' else m.role end`;
-  async function roleOf(q, showId, userId) {
-    return (await q(`select ${ACCESS} role from members m where m.show_id=$1 and m.user_id=$2`, [showId, userId]))[0]?.role;
-  }
-  const member = (min) => async (req, res, next) => {
+  // What someone may do on a show comes from the roles they hold there. Owners can do everything, and so can the site's admins.
+  const onIt = async (q, showId, userId) => !!(await q('select 1 from members where show_id=$1 and user_id=$2', [showId, userId])).length;
+  /** `member()` lets in anyone on the show, `member('owner')` its owners, and `member('files', 2)` those whose roles reach that level. */
+  const member = (what, level = 1) => async (req, res, next) => {
     need(req.user, 401, 'Please sign in.');
-    req.role = await roleOf(db.q, req.params.id, req.user.id);
-    // The site admin can do anything an owner can, on every show.
-    if (req.user.is_admin && (await db.q('select 1 from shows where id=$1', [req.params.id])).length) req.role = 'owner';
-    need(req.role, 404, "This show doesn't exist, or you no longer have access.");
-    need(ROLES.indexOf(req.role) >= ROLES.indexOf(min), 403, `Only ${min === 'owner' ? 'an owner' : 'editors and owners'} can do that.`);
+    const m = await onShow(db.q, req.params.id, req.user.id);
+    const boss = m?.owner || (req.user.is_admin && (await db.q('select 1 from shows where id=$1', [req.params.id])).length > 0);
+    need(m || boss, 404, "This show doesn't exist, or you no longer have access.");
+    req.owner = !!boss; req.can = boss ? EVERYTHING : m.can; req.roles = m?.roles || [];
+    need(boss || !what || (what !== 'owner' && (typeof what === 'function' ? what(req.can) : req.can[what] >= level)), 403, what === 'owner' ? 'Only an owner can do that.' : "Your role on this show doesn't allow that.");
     next();
   };
+  /** One word for the whole, for the parts of the site that only ask who is an owner. */
+  const wordFor = (owner, can) => (owner ? 'owner' : changes(can) ? 'editor' : 'viewer');
 
   /* ----- accounts ----- */
   const setting = async (k) => (await db.q('select value from site_settings where key=$1', [k]))[0]?.value;
@@ -182,14 +182,14 @@ export function createApp(db, { sendPush } = {}) {
   });
 
   async function readToken(q, token, kind) {
-    const [t] = await q(`select t.*, s.title, u.email from tokens t left join shows s on s.id=t.show_id left join users u on u.id=t.user_id
+    const [t] = await q(`select t.*, s.title, u.email, r.name role_name from tokens t left join shows s on s.id=t.show_id left join show_roles r on r.id=t.role_id left join users u on u.id=t.user_id
       where t.token_hash=$1 and t.kind=$2 and t.expires_at > now()`, [hashToken(token), kind]);
     need(t, 404, 'This link has expired or was withdrawn. Ask for a new one.');
     return t;
   }
   api.get('/invite/:token', async (req, res) => {
     const t = await readToken(db.q, req.params.token, 'invite');
-    res.json({ title: t.title, role: t.role });
+    res.json({ title: t.title, role: t.role_name || BASIC[t.role]?.[0] || null });
   });
   api.post('/invite/:token', async (req, res) => {
     let userId = req.user?.id;
@@ -202,7 +202,9 @@ export function createApp(db, { sendPush } = {}) {
         const made = await q('insert into users (id,email,name,password) values ($1,$2,$3,$4) on conflict (email) do nothing returning id', [userId, account.email, account.name, hash]);
         need(made.length, 409, 'That email already has an account. Sign in, and this invite will still work.');
       }
-      await q('insert into members values ($1,$2,$3) on conflict do nothing', [t.show_id, userId, t.role]);
+      await q("insert into members values ($1,$2,'viewer') on conflict do nothing", [t.show_id, userId]);
+      const gives = t.role_id || (BASIC[t.role] ? await basicRole(q, t.show_id, t.role) : null); // someone who already has a role keeps it as it is
+      if (gives) await q('insert into member_roles select $1, $2, id from show_roles where id=$3 and show_id=$1 and not exists (select 1 from member_roles where show_id=$1 and user_id=$2)', [t.show_id, userId, gives]);
       return t.show_id;
     });
     if (account) await startSession(req, res, userId);
@@ -232,16 +234,16 @@ export function createApp(db, { sendPush } = {}) {
 
   /* ----- profiles ----- */
   // What someone is on each of these shows: the roles an owner gave them, or else their access.
-  const LEVEL = { owner: 'Owner', editor: 'Editor', viewer: 'View only' };
   const rolesOn = async (showIds) => (await db.q(`select m.show_id, s.title, m.user_id, m.role, coalesce(array_agg(r.name order by r.name) filter (where r.name is not null), '{}') names
     from members m join shows s on s.id=m.show_id left join member_roles mr on mr.show_id=m.show_id and mr.user_id=m.user_id left join show_roles r on r.id=mr.role_id
     where m.show_id = any($1::text[]) group by m.show_id, s.title, m.user_id, m.role order by s.title`, [showIds]))
-    .map((r) => ({ showId: r.show_id, show: r.title, userId: r.user_id, given: r.names.length > 0, role: r.names.join(', ') || LEVEL[r.role] }));
-  const showsOf = async (uid) => (await db.q('select show_id from members where user_id=$1', [uid])).map((r) => r.show_id);
+    .map((r) => ({ showId: r.show_id, show: r.title, userId: r.user_id, given: r.names.length > 0, role: r.names.join(', ') || (r.role === 'owner' ? 'Owner' : 'No role yet') }));
+  /** The shows where this person may see who else is on them. */
+  const teamsOf = async (uid) => (await showsOf(db.q, uid)).filter((m) => m.can.team || m.can.chat).map((m) => m.showId);
   const labelFor = (all, uid) => { const mine = all.filter((r) => r.userId === uid), given = mine.filter((r) => r.given); return [...new Set((given.length ? given : mine).map((r) => r.role))].join(', '); };
   const note = (req, what) => db.q('insert into admin_log (who, what) values ($1,$2)', [req.user.name, what]);
   api.get('/me/roles', auth, async (req, res) => {
-    res.json({ roles: (await rolesOn(await showsOf(req.user.id))).filter((r) => r.userId === req.user.id)
+    res.json({ roles: (await rolesOn((await showsOf(db.q, req.user.id)).map((m) => m.showId))).filter((r) => r.userId === req.user.id)
       .map(({ show, role }) => ({ show, role })), site: req.user.id === await siteOwner() ? SITE_ROLES : [] });
   });
   const text = (v, max) => String(v ?? '').trim().slice(0, max);
@@ -272,14 +274,18 @@ export function createApp(db, { sendPush } = {}) {
     const [u] = await db.q("update users set avatar=null, profile = profile - 'avatar' where id=$1 returning *", [req.user.id]);
     res.json({ user: pub(u) });
   });
-  // People can see and message only those they share a show with.
-  const TEAMMATES = 'select distinct b.user_id from members a join members b on b.show_id=a.show_id where a.user_id=$1';
-  const knows = async (me, other) => me === other || (await db.q(`select 1 from users where id=$2 and id in (${TEAMMATES})`, [me, other])).length > 0;
+  // People can see and message those they share a show with. Without a role that shows the team or its chat, that is only the owners and the Stage Manager.
+  async function circle(me) {
+    const open = await teamsOf(me), ids = new Set((await db.q("select distinct user_id from members where show_id = any($1::text[]) or (role='owner' and show_id in (select show_id from members where user_id=$2))", [open, me])).map((r) => r.user_id));
+    for (const r of await db.q("select m.user_id from members m join records r on r.show_id=m.show_id and r.id=m.show_id and r.data->>'sm'=m.user_id where m.show_id in (select show_id from members where user_id=$1)", [me])) ids.add(r.user_id);
+    ids.delete(me); return ids;
+  }
+  const knows = async (me, other) => me === other || (await circle(me)).has(other) || (await circle(other)).has(me);
   api.get('/users/:uid', auth, async (req, res) => {
     const uid = req.params.uid, known = await knows(req.user.id, uid);
     need(known || req.user.is_admin, 404, 'No such person.');
     const [row] = await db.q('select * from users where id=$1', [uid]); need(row, 404, 'No such person.');
-    const { isAdmin, ...u } = pub(row), roles = (await rolesOn(await showsOf(req.user.id))).filter((r) => r.userId === uid);
+    const { isAdmin, ...u } = pub(row), roles = (await rolesOn(await teamsOf(req.user.id))).filter((r) => r.userId === uid);
     res.json({ user: { ...u, roles: roles.map(({ show, role }) => ({ show, role })), site: uid === await siteOwner() ? SITE_ROLES : [], canMessage: known } });
   });
   api.get('/users/:uid/avatar', auth, async (req, res) => {
@@ -291,9 +297,9 @@ export function createApp(db, { sendPush } = {}) {
 
   /* ----- chat -----
      Channels are `show:<id>` for everyone on a show, and `dm:<a>:<b>` (ids sorted) for two people. */
-  async function openChannel(userId, channel, writing) {
+  async function openChannel({ id: userId, is_admin: isAdmin }, channel, writing) {
     const [kind, a, b, extra] = String(channel).split(':');
-    if (kind === 'show' && a && b === undefined) need(await roleOf(db.q, a, userId), 404, 'This chat is no longer available.');
+    if (kind === 'show' && a && b === undefined) need((await showsOf(db.q, userId)).some((m) => m.showId === a && (m.can.chat || isAdmin)), 404, 'This chat is no longer available.');
     else {
       need(kind === 'dm' && a && b && !extra && a < b && (a === userId || b === userId), 404, 'This chat is no longer available.');
       const other = a === userId ? b : a, top = await siteOwner(); // the site's owner can write to anyone, and anyone they are already talking with can answer
@@ -317,14 +323,14 @@ export function createApp(db, { sendPush } = {}) {
   const remind = reminders({ db, newId, push, site: () => site, isWatching });
   async function announce(req, channel, body) {
     const direct = channel.startsWith('dm:'), me = req.user, [, a, b] = channel.split(':');
-    const to = direct ? [a === me.id ? b : a] : (await db.q('select user_id from members where show_id=$1 and user_id<>$2', [a, me.id])).map((r) => r.user_id);
+    const to = direct ? [a === me.id ? b : a] : (await everyone(db.q, a)).filter((m) => m.id !== me.id && m.can.chat).map((m) => m.id);
     const line = body.length > 180 ? body.slice(0, 179) + '…' : body, title = direct ? me.name : (await db.q('select title from shows where id=$1', [a]))[0]?.title;
     await push.tell(siteUrl(req), to.filter((u) => !isWatching(u, channel)), { title, body: direct ? line : `${me.name}: ${line}`, url: '/#/chat/' + encodeURIComponent(channel), tag: channel }, { direct });
   }
   api.get('/chat', auth, async (req, res) => {
     const me = req.user.id;
-    const people = await db.q(`select id, name, profile from users where id<>$1 and id in (${TEAMMATES}) order by name`, [me]);
-    const shows = await db.q('select s.id, s.title from shows s join members m on m.show_id=s.id where m.user_id=$1 order by s.title', [me]);
+    const people = await db.q('select id, name, profile from users where id = any($1::text[]) order by name', [[...await circle(me)]]), chats = (await showsOf(db.q, me)).filter((m) => m.can.chat || req.user.is_admin).map((m) => m.showId);
+    const shows = await db.q('select id, title from shows where id = any($1::text[]) order by title', [chats]);
     const mine = [...shows.map((s) => 'show:' + s.id)];
     const stats = await db.q(`select m.channel, max(m.seq)::int last, count(*) filter (where m.seq > coalesce(r.seq,0) and m.user_id is distinct from $1 and not m.deleted)::int unread
       from messages m left join chat_reads r on r.channel=m.channel and r.user_id=$1
@@ -342,7 +348,7 @@ export function createApp(db, { sendPush } = {}) {
   });
   api.get('/chat/messages', auth, async (req, res) => {
     const channel = String(req.query.channel || ''), before = Number.parseInt(req.query.before, 10) || 2147483647;
-    await openChannel(req.user.id, channel, false);
+    await openChannel(req.user, channel, false);
     if (!req.query.before) { if (watching.size > 5000) watching.clear(); watching.set(req.user.id + '|' + channel, Date.now()); }
     const rows = await db.q(`select m.seq, m.id, m.user_id, m.deleted, m.appeal, m.todo, case when m.deleted then '' else m.body end body, m.created_at, u.name, u.profile
       from messages m left join users u on u.id=m.user_id where m.channel=$1 and m.seq<$2 order by m.seq desc limit 60`, [channel, before]);
@@ -353,7 +359,7 @@ export function createApp(db, { sendPush } = {}) {
   api.post('/chat/messages', auth, async (req, res) => {
     const { id, channel } = req.body || {}, body = text(req.body?.body, 4000);
     need(ID.test(id || '') && body, 400, 'Write a message first.');
-    await openChannel(req.user.id, channel, true);
+    await openChannel(req.user, channel, true);
     const added = await db.q('insert into messages (id,channel,user_id,body) values ($1,$2,$3,$4) on conflict (id) do nothing returning id', [id, channel, req.user.id, body]);
     res.json({ ok: true });
     if (added.length) announce(req, channel, body).catch((e) => console.error('Notifications failed:', e.message));
@@ -366,7 +372,7 @@ export function createApp(db, { sendPush } = {}) {
   api.post('/chat/read', auth, async (req, res) => {
     const { channel, seq } = req.body || {};
     need(Number.isInteger(seq) && seq >= 0, 400, 'Bad request.');
-    await openChannel(req.user.id, channel, false);
+    await openChannel(req.user, channel, false);
     await db.q('insert into chat_reads values ($1,$2,$3) on conflict (user_id,channel) do update set seq=greatest(chat_reads.seq, excluded.seq)', [req.user.id, channel, seq]);
     res.json({ ok: true });
   });
@@ -395,7 +401,8 @@ export function createApp(db, { sendPush } = {}) {
 
   /* ----- shows ----- */
   api.get('/shows', auth, async (req, res) => {
-    res.json({ shows: await db.q(`select s.id, s.title, s.rev, ${ACCESS} role from shows s join members m on m.show_id=s.id where m.user_id=$1 order by s.created_at desc`, [req.user.id]) });
+    const mine = new Map((await showsOf(db.q, req.user.id)).map((m) => [m.showId, m]));
+    res.json({ shows: (await db.q('select id, title, rev from shows where id = any($1::text[]) order by created_at desc', [[...mine.keys()]])).map((s) => { const m = mine.get(s.id), owner = m.owner || req.user.is_admin, can = owner ? EVERYTHING : m.can; return { ...s, role: wordFor(owner, can), can, names: m.names }; }) });
   });
   api.post('/shows', auth, async (req, res) => {
     const { id } = req.body || {}, title = String(req.body?.title || '').trim().slice(0, 120);
@@ -403,7 +410,7 @@ export function createApp(db, { sendPush } = {}) {
     await db.tx(async (q) => {
       const made = await q('insert into shows (id,title) values ($1,$2) on conflict do nothing returning id', [id, title]);
       if (made.length) await q("insert into members values ($1,$2,'owner')", [id, req.user.id]);
-      else need(await roleOf(q, id, req.user.id), 409, 'That show id is taken.');
+      else need(await onIt(q, id, req.user.id), 409, 'That show id is taken.');
     });
     res.json({ ok: true });
   });
@@ -453,27 +460,27 @@ export function createApp(db, { sendPush } = {}) {
   });
   api.put('/admin/signup', admin, async (req, res) => { const on = req.body?.on === true; await setSetting('signup', on ? 'on' : 'off'); await note(req, on ? 'Let anyone create an account' : 'Made new accounts invite only'); res.json({ ok: true }); });
   /* Role templates: roles any show can bring in instead of typing them again. */
-  api.get('/role-templates', auth, async (req, res) => { res.json({ roles: await db.q('select id, name, access from role_templates order by name') }); });
+  api.get('/role-templates', auth, async (req, res) => { res.json({ roles: (await db.q('select id, name, access, can from role_templates order by name')).map((r) => ({ ...r, can: canOf(r) })) }); });
   api.post('/admin/role-templates', admin, async (req, res) => {
-    const names = String(req.body?.name || '').split(',').map((n) => n.trim()).filter(Boolean).slice(0, 40), roles = (names.length ? names : ['']).map((name) => readRole({ name, access: req.body?.access }));
+    const names = String(req.body?.name || '').split(',').map((n) => n.trim()).filter(Boolean).slice(0, 40), roles = (names.length ? names : ['']).map((name) => readRole({ ...req.body, name }));
     const have = new Set((await db.q('select lower(name) n from role_templates')).map((r) => r.n));
-    for (const [name, access] of roles) if (!have.has(name.toLowerCase())) { have.add(name.toLowerCase()); await db.q('insert into role_templates values ($1,$2,$3)', [newId(), name, access]); }
+    for (const [name, access, can] of roles) if (!have.has(name.toLowerCase())) { have.add(name.toLowerCase()); await db.q('insert into role_templates (id,name,access,can) values ($1,$2,$3,$4::text::jsonb)', [newId(), name, access, can]); }
     res.json({ ok: true });
   });
-  api.put('/admin/role-templates/:rid', admin, async (req, res) => { need((await db.q('update role_templates set name=$2, access=$3 where id=$1 returning id', [req.params.rid, ...readRole(req.body)])).length, 404, 'That role was deleted.'); res.json({ ok: true }); });
+  api.put('/admin/role-templates/:rid', admin, async (req, res) => { need((await db.q('update role_templates set name=$2, access=$3, can=$4::text::jsonb where id=$1 returning id', [req.params.rid, ...readRole(req.body)])).length, 404, 'That role was deleted.'); res.json({ ok: true }); });
   api.delete('/admin/role-templates/:rid', admin, async (req, res) => { await db.q('delete from role_templates where id=$1', [req.params.rid]); res.json({ ok: true }); });
   api.get('/admin', admin, async (req, res) => {
     const [users, shows, members, log, [{ size }], [{ value: notice } = {}]] = [
       await db.q('select id, name, email, profile, is_admin "isAdmin", suspended, suspend_note "suspendNote", suspended_at, created_at "joined", last_seen "seen" from users order by created_at'),
       await db.q(`select s.id, s.title, s.created_at "made", (select count(*)::int from records r where r.show_id=s.id and r.type='cue' and not r.deleted) cues,
         (select coalesce(sum(octet_length(f.bytes)),0)::float8 from files f where f.show_id=s.id) bytes from shows s order by s.created_at desc`),
-      await db.q('select show_id "showId", user_id "userId", role from members'),
+      (await db.q(`select m.show_id "showId", m.user_id "userId", m.role='owner' owner, coalesce(array_agg(r.role_id) filter (where r.role_id is not null), '{}') roles from members m left join member_roles r on r.show_id=m.show_id and r.user_id=m.user_id group by 1,2,3`)),
       await db.q('select seq, at, who, what from admin_log order by seq desc limit 100'),
       await db.q('select pg_database_size(current_database())::float8 size'),
       await db.q("select value from site_settings where key='notice'")];
     const top = await siteOwner();
     for (const u of users) { u.appeal = u.suspended ? await appealOf(db.q, u) : null; delete u.suspended_at; }
-    res.json({ users: users.map((u) => ({ ...u, isOwner: u.id === top })), shows, members, log, size, notice: notice || '', signup: await signupOpen() });
+    res.json({ users: users.map((u) => ({ ...u, isOwner: u.id === top })), shows, members, roles: await db.q('select id, show_id "showId", name from show_roles order by name'), log, size, notice: notice || '', signup: await signupOpen() });
   });
   api.put('/admin/users/:uid', admin, async (req, res) => {
     const uid = req.params.uid, b = req.body || {}, top = await siteOwner(); await notOwner(req, uid);
@@ -509,36 +516,39 @@ export function createApp(db, { sendPush } = {}) {
     res.json({ kept });
   });
   api.put('/admin/shows/:id/people/:uid', admin, async (req, res) => { // add someone without an invite link
-    need(ROLES.includes(req.body?.role), 400, 'Unknown role.'); await notOwner(req, req.params.uid);
+    const what = String(req.body?.role || ''); await notOwner(req, req.params.uid);
     const u = await person(db.q, req.params.uid), [s] = await db.q('select title from shows where id=$1', [req.params.id]); need(s, 404, 'This show was deleted.');
-    if (await roleOf(db.q, req.params.id, u.id)) await changeMember(req.params.id, u.id, req.body.role);
-    else await db.q('insert into members values ($1,$2,$3)', [req.params.id, u.id, req.body.role]);
-    await note(req, `${u.name} is now ${LEVEL[req.body.role].toLowerCase()} on ${s.title}`); res.json({ ok: true });
+    const now = await changeMember(req.params.id, u.id, what, true);
+    await note(req, `${u.name} is now ${now} on ${s.title}`); res.json({ ok: true });
   });
 
-  api.get('/shows/:id/members', member('viewer'), async (req, res) => {
-    const id = req.params.id, held = await db.q('select user_id, role_id from member_roles where show_id=$1', [id]);
-    const members = await db.q(`select u.id, u.name, u.email, u.profile, m.role, ${ACCESS} access from members m join users u on u.id=m.user_id where m.show_id=$1 order by u.name`, [id]);
-    const top = await siteOwner();
-    res.json({ sm: (await stageManager(db.q, id))?.id || null, members: members.map((m) => ({ ...m, site: m.id === top ? SITE_ROLES : [], roles: held.filter((h) => h.user_id === m.id).map((h) => h.role_id) })), roles: await db.q('select id, name, access from show_roles where show_id=$1 order by name', [id]) });
+  /** The team. Someone whose role hides it gets only themselves and the Stage Manager, so they know who to ask. */
+  api.get('/shows/:id/members', member(), async (req, res) => {
+    const id = req.params.id, on = new Map((await everyone(db.q, id)).map((m) => [m.id, m])), sm = (await stageManager(db.q, id))?.id || null, top = await siteOwner();
+    const all = req.owner || req.can.team > 0, names = all || req.can.todo > 1 || req.can.settings > 0; // writing lists means choosing people for them
+    const members = (await db.q('select id, name, email, profile from users where id = any($1::text[]) order by name', [[...on.keys()].filter((x) => names || x === req.user.id || x === sm)])).map((u) => {
+      const m = on.get(u.id); return { id: u.id, name: u.name, profile: u.profile, ...(all || u.id === req.user.id ? { email: u.email } : {}), owner: m.owner, site: u.id === top ? SITE_ROLES : [], roles: m.roles, todo: m.can.todo > 0 };
+    });
+    const held = new Set(names ? [] : req.roles);
+    res.json({ sm, members, roles: (await db.q('select id, name, access, can from show_roles where show_id=$1 order by name', [id])).filter((r) => names || held.has(r.id)).map((r) => ({ ...r, can: canOf(r) })) });
   });
   const readRole = (b = {}) => {
-    const name = String(b.name || '').trim().slice(0, 60);
-    need(name, 400, 'Name the role.'); need(['viewer', 'editor'].includes(b.access), 400, 'Choose what the role can do.');
-    return [name, b.access];
+    const name = String(b.name || '').trim().slice(0, 60); need(name, 400, 'Name the role.');
+    need((b.can && typeof b.can === 'object') || (typeof b.access === 'string' && Object.hasOwn(BASIC, b.access)), 400, 'Choose what the role can do.');
+    const can = b.can ? readCan(b.can) : BASIC[b.access][1]; return [name, accessWord(can), JSON.stringify(can)];
   };
   api.post('/shows/:id/roles', member('owner'), async (req, res) => {
-    const id = newId(); await db.q('insert into show_roles (id,show_id,name,access) values ($1,$2,$3,$4)', [id, req.params.id, ...readRole(req.body)]);
+    const id = newId(); await db.q('insert into show_roles (id,show_id,name,access,can) values ($1,$2,$3,$4,$5::text::jsonb)', [id, req.params.id, ...readRole(req.body)]);
     res.json({ id });
   });
   api.post('/shows/:id/roles/import', member('owner'), async (req, res) => {
     const ids = req.body?.ids; need(Array.isArray(ids) && ids.every((x) => typeof x === 'string') && ids.length <= 200, 400, 'Bad request.');
     const have = new Set((await db.q('select lower(name) n from show_roles where show_id=$1', [req.params.id])).map((r) => r.n)); let added = 0;
-    for (const r of await db.q('select * from role_templates where id = any($1::text[]) order by name', [ids])) if (!have.has(r.name.toLowerCase())) { added++; await db.q('insert into show_roles (id,show_id,name,access) values ($1,$2,$3,$4)', [newId(), req.params.id, r.name, r.access]); }
+    for (const r of await db.q('select * from role_templates where id = any($1::text[]) order by name', [ids])) if (!have.has(r.name.toLowerCase())) { added++; await db.q('insert into show_roles (id,show_id,name,access,can) values ($1,$2,$3,$4,$5::text::jsonb)', [newId(), req.params.id, r.name, r.access, JSON.stringify(canOf(r))]); }
     res.json({ added });
   });
   api.put('/shows/:id/roles/:rid', member('owner'), async (req, res) => {
-    need((await db.q('update show_roles set name=$3, access=$4 where show_id=$1 and id=$2 returning id', [req.params.id, req.params.rid, ...readRole(req.body)])).length, 404, 'That role was deleted.');
+    need((await db.q('update show_roles set name=$3, access=$4, can=$5::text::jsonb where show_id=$1 and id=$2 returning id', [req.params.id, req.params.rid, ...readRole(req.body)])).length, 404, 'That role was deleted.');
     res.json({ ok: true });
   });
   api.delete('/shows/:id/roles/:rid', member('owner'), async (req, res) => {
@@ -549,39 +559,46 @@ export function createApp(db, { sendPush } = {}) {
     const { id, uid } = req.params, want = req.body?.roles;
     need(Array.isArray(want) && want.every((x) => typeof x === 'string') && want.length <= 100, 400, 'Bad request.');
     await db.tx(async (q) => {
-      need(await roleOf(q, id, uid), 404, 'They are no longer on this show.');
+      need(await onIt(q, id, uid), 404, 'They are no longer on this show.');
       await q('delete from member_roles where show_id=$1 and user_id=$2', [id, uid]);
       await q('insert into member_roles select $1, $2, id from show_roles where show_id=$1 and id = any($3::text[])', [id, uid, want]);
     });
     res.json({ ok: true });
   });
-  async function changeMember(showId, uid, role) {
-    await db.tx(async (q) => {
+  /** Make someone an owner, a member with the roles they have, or a member with one role: an id, `editor` or `viewer` for the usual two, or `none`. Null takes them off the show. */
+  async function changeMember(showId, uid, what, add = false) {
+    return db.tx(async (q) => {
       await q('select 1 from shows where id=$1 for update', [showId]);
-      const cur = await roleOf(q, showId, uid);
-      need(cur, 404, 'They are no longer on this show.');
-      if (cur === 'owner' && role !== 'owner') {
+      const [r] = what && !['owner', 'member', 'none'].includes(what) && !Object.hasOwn(BASIC, what) ? await q('select id, name from show_roles where show_id=$1 and id=$2', [showId, what]) : []; need(!what || r || ['owner', 'member', 'none'].includes(what) || Object.hasOwn(BASIC, what), 400, 'Unknown role.');
+      if (add) await q("insert into members values ($1,$2,'viewer') on conflict do nothing", [showId, uid]);
+      const [cur] = await q('select role from members where show_id=$1 and user_id=$2', [showId, uid]); need(cur, 404, 'They are no longer on this show.');
+      if (cur.role === 'owner' && what !== 'owner') {
         const [{ n }] = await q("select count(*)::int n from members where show_id=$1 and role='owner'", [showId]);
         need(n > 1, 400, 'A show needs at least one owner. Make someone else an owner first.');
       }
-      if (role) await q('update members set role=$3 where show_id=$1 and user_id=$2', [showId, uid, role]);
-      else await q('delete from members where show_id=$1 and user_id=$2', [showId, uid]);
+      if (!what) { await q('delete from members where show_id=$1 and user_id=$2', [showId, uid]); return null; }
+      await q('update members set role=$3 where show_id=$1 and user_id=$2', [showId, uid, what === 'owner' ? 'owner' : 'viewer']);
+      if (what === 'owner') return 'an owner'; if (what === 'member') return 'a member';
+      await q('delete from member_roles where show_id=$1 and user_id=$2', [showId, uid]);
+      if (what !== 'none') await q('insert into member_roles values ($1,$2,$3)', [showId, uid, r?.id || await basicRole(q, showId, what)]);
+      return what === 'none' ? 'a member without a role' : r?.name || BASIC[what][0];
     });
   }
   api.put('/shows/:id/members/:uid', member('owner'), async (req, res) => {
-    need(ROLES.includes(req.body?.role), 400, 'Unknown role.'); await notOwner(req, req.params.uid);
-    await changeMember(req.params.id, req.params.uid, req.body.role);
+    need(req.body?.role, 400, 'Unknown role.'); await notOwner(req, req.params.uid);
+    await changeMember(req.params.id, req.params.uid, String(req.body.role));
     res.json({ ok: true });
   });
-  api.delete('/shows/:id/members/:uid', member('viewer'), async (req, res) => {
-    need(req.role === 'owner' || req.params.uid === req.user.id, 403, 'Only an owner can remove people.'); await notOwner(req, req.params.uid);
+  api.delete('/shows/:id/members/:uid', member(), async (req, res) => {
+    need(req.owner || req.params.uid === req.user.id, 403, 'Only an owner can remove people.'); await notOwner(req, req.params.uid);
     await changeMember(req.params.id, req.params.uid, null);
     res.json({ ok: true });
   });
   api.post('/shows/:id/invites', member('owner'), async (req, res) => {
-    need(['viewer', 'editor'].includes(req.body?.role), 400, 'Unknown role.');
+    const what = String(req.body?.role || ''), basic = Object.hasOwn(BASIC, what); // a role of this show, one of the usual two, or `none`
+    if (!basic && what !== 'none') need((await db.q('select 1 from show_roles where show_id=$1 and id=$2', [req.params.id, what])).length, 400, 'Unknown role.');
     const t = newToken();
-    await db.q("insert into tokens (token_hash,kind,show_id,role,expires_at) values ($1,'invite',$2,$3, now() + interval '14 days')", [hashToken(t), req.params.id, req.body.role]);
+    await db.q("insert into tokens (token_hash,kind,show_id,role,role_id,expires_at) values ($1,'invite',$2,$3,$4, now() + interval '14 days')", [hashToken(t), req.params.id, basic ? what : 'none', basic || what === 'none' ? null : what]);
     res.json({ token: t });
   });
   api.delete('/shows/:id/invites', member('owner'), async (req, res) => {
@@ -600,48 +617,74 @@ export function createApp(db, { sendPush } = {}) {
     await q('insert into backups (id, show_id, made_by, cues, body) values ($1,$2,$3,$4,$5)', [newId(), showId, by, records.filter((r) => r.type === 'cue' && r.data.kind !== 'note').length, JSON.stringify(records)]);
     await q('delete from backups where show_id=$1 and id not in (select id from backups where show_id=$1 order by at desc, id limit 30)', [showId]);
   }
-  api.get('/shows/:id/backups', member('editor'), async (req, res) => {
+  api.get('/shows/:id/backups', member(full), async (req, res) => {
     res.json({ backups: await db.q('select id, at, made_by "by", cues from backups where show_id=$1 order by at desc, id', [req.params.id]) });
   });
-  api.post('/shows/:id/backups', member('editor'), async (req, res) => {
+  api.post('/shows/:id/backups', member(full), async (req, res) => {
     await db.tx(async (q) => { await q('select 1 from shows where id=$1 for update', [req.params.id]); await takeBackup(q, req.params.id, req.user.name); });
     res.json({ ok: true });
   });
-  api.get('/shows/:id/backups/:bid', member('editor'), async (req, res) => {
+  api.get('/shows/:id/backups/:bid', member(full), async (req, res) => {
     const [b] = await db.q('select body from backups where show_id=$1 and id=$2', [req.params.id, req.params.bid]); need(b, 404, 'That backup is no longer kept.');
     const records = JSON.parse(b.body), want = [...exampleFiles(records)];
     res.json({ records, files: (await db.q('select id from files where show_id=$1 and id = any($2::text[])', [req.params.id, want])).map((f) => f.id) });
   });
 
-  /** People with view only access can still tick off checklist jobs that are theirs, or anyone's, and comment on them. Nothing else. */
-  async function onlyTicks(showId, user, ops) {
-    const isNote = (k) => /^n:[\w-]{1,40}$/.test(k), fine = (k, v) => (k === 'done' ? v === null || Number.isFinite(v?.at) : isNote(k) && (v === null || (Number.isFinite(v?.at) && typeof v.text === 'string' && v.text.trim() && v.text.length <= 500)));
-    if (!ops.every((o) => o.type === 'task' && o.deleted === undefined && Object.keys(o.patch).length && Object.entries(o.patch).every(([k, v]) => fine(k, v)))) return false;
-    const jobs = new Map((await db.q("select id, data from records where show_id=$1 and type='task' and not deleted and id = any($2::text[])", [showId, ops.map((o) => o.id)])).map((r) => [r.id, r.data]));
-    const roles = new Set((await db.q('select role_id from member_roles where show_id=$1 and user_id=$2', [showId, user.id])).map((r) => r.role_id));
-    const may = ({ who }) => !Array.isArray(who) || !who.length || who.some((w) => (w?.t === 'u' ? w.id === user.id : roles.has(w?.id)));
-    const own = (job, k) => !isNote(k) || !job[k] || job[k].byId === user.id; // someone else's comment stays as it is
-    if (!ops.every((o) => { const j = jobs.get(o.id); return j && may(j) && Object.keys(o.patch).every((k) => own(j, k)); })) return false;
-    for (const o of ops) for (const [k, v] of Object.entries(o.patch)) if (v) o.patch[k] = { at: v.at, by: user.name, byId: user.id, ...(k === 'done' ? (v.told === true ? { told: true } : {}) : { text: v.text.trim() }) };
-    return true;
+  const isNote = (k) => /^n:[\w-]{1,40}$/.test(k);
+  /** Leaves out what someone's roles don't allow. Someone who can only do jobs may tick off those that are theirs, or anyone's, and comment on them.
+      `no` is what to tell them, when something was left out. */
+  async function allowed(q, req, showId, ops) {
+    if (!ops.length) return { ops };
+    const rows = new Map((await q('select id, type, data from records where show_id=$1 and id = any($2::text[])', [showId, ops.map((o) => o.id)])).map((r) => [r.id, r])), out = [];
+    let no = null; const deny = (why = "Some of your changes weren't saved, because your role on this show doesn't allow them.") => { no = why; };
+    const strict = ops.some((o) => o.type === 'task' && o.patch.done) && (await q("select 1 from records where show_id=$1 and id=$1 and data->>'strict'='true'", [showId])).length > 0, days = new Map();
+    const dayOf = async (id) => { if (!days.has(id)) days.set(id, (await q("select data from records where show_id=$1 and id=$2 and type='day' and not deleted", [showId, id]))[0]?.data); return days.get(id); };
+    for (const o of ops) {
+      const was = rows.get(o.id), type = was?.type || (o.id === showId ? 'show' : o.type); let patch = { ...o.patch };
+      if (type === 'show') {
+        if (o.id !== showId) { deny(); continue; }
+        if (!req.owner) for (const k of Object.keys(patch)) if (!showKey(req.can, k)) { delete patch[k]; deny(); }
+        if (!Object.keys(patch).length && Object.keys(o.patch).length) continue;
+      } else if (type === 'task' && !writable(req.can, type)) {
+        const j = req.can.todo && was && o.deleted === undefined ? was.data : null, mine = j && (!Array.isArray(j.who) || !j.who.length || j.who.some((w) => (w?.t === 'u' ? w.id === req.user.id : req.roles.includes(w?.id))));
+        const fine = (k, v) => (k === 'done' ? v === null || Number.isFinite(v?.at) : isNote(k) && (!j[k] || j[k].byId === req.user.id) && (v === null || (Number.isFinite(v?.at) && typeof v.text === 'string' && v.text.trim() && v.text.length <= 500)));
+        if (!mine || !Object.keys(patch).length || !Object.entries(patch).every(([k, v]) => fine(k, v))) { deny(); continue; }
+        for (const [k, v] of Object.entries(patch)) if (v) patch[k] = { at: v.at, by: req.user.name, byId: req.user.id, ...(k === 'done' ? (v.told === true ? { told: true } : {}) : { text: v.text.trim() }) };
+      } else if (!writable(req.can, type)) { deny(); continue; }
+      if (type === 'day') delete patch.went; // only a run changes this
+      if (type === 'task' && patch.done && strict && !was?.data.done) { // a tick made offline counts from when it was made
+        const j = { ...was?.data, ...patch }, day = await dayOf(jobDay(j));
+        if (day && !partOpen(day, j.when, Math.min(Number(patch.done.at) || Date.now(), Date.now()))) { delete patch.done; deny("A job wasn't ticked off, because that part of the To-Do List isn't happening now."); if (!Object.keys(patch).length) continue; }
+      }
+      if (!was) rows.set(o.id, { id: o.id, type, data: patch }); else rows.set(o.id, { ...was, data: { ...was.data, ...patch } });
+      out.push({ ...o, type, patch });
+    }
+    return { ops: out, no };
   }
-  api.post('/shows/:id/sync', member('viewer'), async (req, res) => {
-    const { since = 0, clientId, ops = [] } = req.body || {}, showId = req.params.id;
+  /** Keep on the day what its run has done, so everyone's lists know when intermission or the end came. */
+  async function followRun(q, showId, runId, rev) {
+    const [r] = await q("select data, deleted from records where show_id=$1 and id=$2 and type='run'", [showId, runId]); if (!r?.data.day) return;
+    const [d] = await q("select data from records where show_id=$1 and id=$2 and type='day'", [showId, String(r.data.day)]); if (!d) return;
+    const marked = (await q("select 1 from records where show_id=$1 and type='scene' and not deleted and data->>'break'='true' limit 1", [showId])).length > 0;
+    const went = wentOf(runId, r.deleted ? null : r.data, d.data.went, marked), key = (w) => w && [w.run, w.on, w.mid, w.post].join();
+    if (key(went) !== key(d.data.went)) await q('update records set data = data || $3::text::jsonb, rev=$4 where show_id=$1 and id=$2', [showId, String(r.data.day), JSON.stringify({ went }), rev]);
+  }
+  api.post('/shows/:id/sync', member(), async (req, res) => {
+    const { since: from = 0, clientId, ops = [], scope: had } = req.body || {}, showId = req.params.id, scope = req.owner ? 'owner' : scopeOf(req.can); let since = from;
     need(Number.isInteger(since) && ID.test(clientId || '') && Array.isArray(ops) && ops.length <= 500, 400, 'Bad sync request.');
     for (const o of ops) {
       need(o && Number.isFinite(o.seq) && ID.test(o.id || '') && TYPES.has(o.type)
         && o.patch && typeof o.patch === 'object' && !Array.isArray(o.patch), 400, 'Bad change in sync request.');
       need(JSON.stringify(o.patch).length < 200_000, 413, 'One change is too large.');
     }
-    if (ops.length && req.role === 'viewer' && !await onlyTicks(showId, req.user, ops)) {
-      return res.json({ role: req.role, rejected: true, rev: 0, records: [] });
-    }
     const out = await db.tx(async (q) => {
       const [show] = await q(`select rev from shows where id=$1 ${ops.length ? 'for update' : ''}`, [showId]);
       need(show, 404, 'This show was deleted.');
       let rev = show.rev;
       const last = (await q('select last_seq from sync_clients where show_id=$1 and client_id=$2', [showId, clientId]))[0]?.last_seq ?? -1;
-      const fresh = await guardDrive(q, req, showId, ops.filter((o) => o.seq > last));
+      const sent = ops.filter((o) => o.seq > last), { ops: may, no } = await allowed(q, req, showId, sent), fresh = await guardDrive(q, req, showId, may);
+      // Their roles changed, or something was refused: they get the show afresh, with only what they may see.
+      const reset = (had !== undefined && had !== scope) || !!no; if (reset) since = 0;
       if (fresh.length) {
         // Before the first change after a quiet spell, keep how the show was.
         if (!(await q("select 1 from backups where show_id=$1 and at > now() - interval '12 hours' limit 1", [showId])).length) await takeBackup(q, showId);
@@ -654,27 +697,32 @@ export function createApp(db, { sendPush } = {}) {
           if (o.type === 'show' && typeof o.patch.title === 'string' && o.patch.title.trim())
             await q('update shows set title=$2 where id=$1', [showId, o.patch.title.trim().slice(0, 120)]);
         }
+        for (const id of new Set(fresh.filter((o) => o.type === 'run').map((o) => o.id))) await followRun(q, showId, id, rev);
         await q('update shows set rev=$2 where id=$1', [showId, rev]);
-        await q(`insert into sync_clients values ($1,$2,$3) on conflict (show_id,client_id) do update set last_seq=excluded.last_seq`,
-          [showId, clientId, Math.max(...fresh.map((o) => o.seq))]);
       }
-      const records = await q('select id,type,data,deleted,rev from records where show_id=$1 and rev>$2 and rev<=$3 order by rev', [showId, since, rev]);
-      return { rev, records };
+      if (sent.length) await q('insert into sync_clients values ($1,$2,$3) on conflict (show_id,client_id) do update set last_seq=excluded.last_seq', [showId, clientId, Math.max(...sent.map((o) => o.seq))]);
+      const records = await q('select id,type,data,deleted,rev from records where show_id=$1 and rev>$2 and rev<=$3 and type = any($4::text[]) order by rev', [showId, since, rev, readable(req.can)]);
+      return { rev, records, ...(reset ? { reset: true } : {}), ...(no ? { refused: no } : {}), ...(no && had === undefined ? { rejected: true, rev: 0, records: [] } : {}) };
     });
-    res.json({ role: req.role, ...out });
+    res.json({ role: wordFor(req.owner, req.can), can: req.can, scope, ...out });
     if (ops.some((o) => o.type === 'day')) { remind.changed(); remind.check(); }
+    for (const o of ops) if (o.type === 'day' && o.patch.open) remind.opened(showId, o.id).catch((e) => console.error('Reminders failed:', e.message));
     for (const id of new Set(ops.filter((o) => o.type === 'run' && (o.patch.breakAt || o.patch.endedAt)).map((o) => o.id))) remind.run(showId, id).catch((e) => console.error('Reminders failed:', e.message));
   });
 
-  api.put('/shows/:id/files/:fid', member('editor'), express.raw({ type: () => true, limit: '40mb' }), async (req, res) => {
+  api.put('/shows/:id/files/:fid', member((c) => c.script > 1 || c.charts > 1 || c.settings > 0 || c.files > 1), express.raw({ type: () => true, limit: '40mb' }), async (req, res) => {
     const given = String(req.get('X-File-Type') || ''), mime = SAFE.has(given) ? given : 'application/octet-stream';
     need(ID.test(req.params.fid) && Buffer.isBuffer(req.body) && req.body.length, 400, 'That file is empty.');
     await db.q('insert into files values ($1,$2,$3,$4) on conflict do nothing', [req.params.id, req.params.fid, mime, req.body]);
     res.json({ ok: true });
   });
-  api.get('/shows/:id/files/:fid', member('viewer'), async (req, res) => {
+  api.get('/shows/:id/files/:fid', member((c) => Object.values(c).some(Boolean)), async (req, res) => {
     // Files in the Files tab may be locked, so they open only through /drive.
     need(!(await db.q("select 1 from records where show_id=$1 and type='file' and data->>'fileId'=$2", [req.params.id, req.params.fid])).length, 404, 'File not found.');
+    if (!req.owner) { // the poster is for everyone on the show, the script and the plans for those who can see them
+      const uses = await db.q("select type, data->>'poster' poster from records where show_id=$1 and ((type='script' and data->>'fileId'=$2) or (type='show' and (data->>'poster'=$2 or data->>'planFile'=$2)) or (type='chart' and data->'plan'->>'file'=$2))", [req.params.id, req.params.fid]), { script, call, charts } = req.can;
+      need(uses.length ? uses.some((u) => u.poster === req.params.fid || (u.type === 'script' ? script || call : charts)) : script && charts, 404, 'File not found.');
+    }
     await sendFile(req, res, req.params.id, req.params.fid, 'file', false);
   });
 
@@ -763,13 +811,13 @@ export function createApp(db, { sendPush } = {}) {
     attempts.delete(slot);
     res.json({ ok: true });
   }
-  api.get('/shows/:id/unlocked', member('viewer'), async (req, res) => {
+  api.get('/shows/:id/unlocked', member('files'), async (req, res) => {
     res.json({ open: [...(await loadDrive(db.q, req, req.params.id)).open] });
   });
-  api.get('/shows/:id/drive/:item', member('viewer'), (req, res) => openItem(req, res, req.params.id, false));
-  api.post('/shows/:id/drive/:item/unlock', member('viewer'), (req, res) => unlockItem(req, res, req.params.id, false));
+  api.get('/shows/:id/drive/:item', member('files'), (req, res) => openItem(req, res, req.params.id, false));
+  api.post('/shows/:id/drive/:item/unlock', member('files'), (req, res) => unlockItem(req, res, req.params.id, false));
   /** Set, change or remove a password. Someone who can't open the item can't change its lock, except an owner removing it. */
-  api.put('/shows/:id/drive/:item/lock', member('editor'), async (req, res) => {
+  api.put('/shows/:id/drive/:item/lock', member('files', 2), async (req, res) => {
     const id = req.params.id, given = req.body?.password, password = given == null ? null : String(given);
     need(password === null || (password.length >= 4 && password.length <= 200), 400, 'Use a password of at least 4 characters.');
     const hash = password && await hashPassword(password);
@@ -777,7 +825,7 @@ export function createApp(db, { sendPush } = {}) {
       await q('select 1 from shows where id=$1 for update', [id]);
       const d = await loadDrive(q, req, id), item = d.items.find((x) => x.id === req.params.item);
       need(item, 404, 'This was removed.');
-      need(!d.blocked(item) || (password === null && req.role === 'owner'), 403, 'Enter the current password first.');
+      need(!d.blocked(item) || (password === null && req.owner), 403, 'Enter the current password first.');
       await q('delete from locks where show_id=$1 and item_id=$2', [id, item.id]); // also forgets everyone who had opened it
       if (hash) await q('insert into locks values ($1,$2,$3)', [id, item.id, hash]);
       const [{ rev }] = await q('update shows set rev=rev+1 where id=$1 returning rev', [id]);
@@ -785,15 +833,15 @@ export function createApp(db, { sendPush } = {}) {
     });
     res.json({ ok: true });
   });
-  api.delete('/shows/:id/drive/:item', member('editor'), async (req, res) => {
+  api.delete('/shows/:id/drive/:item', member('files', 2), async (req, res) => {
     const d = await loadDrive(db.q, req, req.params.id), item = d.items.find((x) => x.type === 'file' && x.id === req.params.item);
     need(!item || !d.blocked(item), 403, 'This is locked. Enter its password first.');
     if (item) await db.q('delete from files where show_id=$1 and id=$2', [req.params.id, String(item.fileId)]);
     res.json({ ok: true });
   });
-  api.get('/shows/:id/share', member('viewer'), async (req, res) => {
+  api.get('/shows/:id/share', member(), async (req, res) => {
     const [s] = await db.q('select share_token, script_token, script_cues from shows where id=$1', [req.params.id]);
-    res.json({ token: s.share_token, script: s.script_token, scriptCues: s.script_cues });
+    res.json({ token: req.can.files ? s.share_token : null, script: req.can.script ? s.script_token : null, scriptCues: s.script_cues });
   });
   api.post('/shows/:id/share', member('owner'), async (req, res) => {
     const token = req.body?.on ? newToken() : null;
@@ -802,7 +850,7 @@ export function createApp(db, { sendPush } = {}) {
   });
   api.put('/shows/:id/share', member('owner'), async (req, res) => { await db.q('update shows set script_cues=$2 where id=$1', [req.params.id, req.body?.cues === true]); res.json({ ok: true }); });
   /* The script link shows the script's pages and what is drawn on them. Nothing else about the show is sent. */
-  const DRAWN = { cue: ['kind', 'page', 'x', 'y', 'w', 'h', 'shape', 'lx', 'ly', 'number', 'dept', 'plain', 'size', 'secs', 'color', 'printed', 'showText', 'order'], mark: ['kind', 'page', 'x', 'y', 'w', 'h', 'text', 'fmt', 'size', 'color', 'dept', 'order'], scene: ['name', 'page', 'endPage', 'y', 'endY', 'order'], dept: ['code', 'name', 'color', 'order'] };
+  const DRAWN = { cue: ['kind', 'page', 'x', 'y', 'w', 'h', 'shape', 'lx', 'ly', 'number', 'dept', 'plain', 'size', 'secs', 'color', 'printed', 'showText', 'order'], mark: ['kind', 'page', 'x', 'y', 'w', 'h', 'text', 'fmt', 'size', 'color', 'dept', 'order'], scene: ['name', 'page', 'endPage', 'y', 'endY', 'order', 'break'], dept: ['code', 'name', 'color', 'order'] };
   const scriptLink = async (token) => {
     const [s] = await db.q('select id, title, script_cues from shows where script_token=$1', [token]); need(s, 404, 'This link was turned off or replaced. Ask your stage manager for the new one.');
     const rows = (await db.q("select id, type, data from records where show_id=$1 and not deleted and type in ('script','cue','mark','scene','dept','show')", [s.id])).map((r) => ({ ...r.data, id: r.id, type: r.type }));

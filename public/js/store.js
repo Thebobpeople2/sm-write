@@ -1,6 +1,7 @@
 // Offline-first storage. Every edit is written to this browser's database first, queued, and sent
 // to the server when there is a connection. Nothing in the UI waits for the network.
 import { uid } from './logic.js';
+import { EVERYTHING, LOOK, changes, merge } from './access.js';
 
 const wrap = (r) => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
 const done = (t) => new Promise((ok, no) => { t.oncomplete = ok; t.onerror = t.onabort = () => no(t.error); });
@@ -91,7 +92,7 @@ export async function refreshShowList() {
   const { shows } = await api('GET', '/shows');
   const mine = new Map((await localShows()).map((s) => [s.id, s]));
   for (const [i, s] of shows.entries()) {
-    await put('shows', { cursor: 0, ...mine.get(s.id), id: s.id, title: s.title, role: s.role, pendingCreate: false, sort: i, admin: false });
+    await put('shows', { cursor: 0, ...mine.get(s.id), id: s.id, title: s.title, role: s.role, can: s.can, names: s.names, pendingCreate: false, sort: i, admin: false });
     mine.delete(s.id);
   }
   for (const s of mine.values()) if (!s.pendingCreate && !s.admin) await forgetShow(s.id);
@@ -117,14 +118,30 @@ const applyOp = (rec, op) => ({
   data: { ...rec?.data, ...op.patch }, deleted: op.deleted ?? rec?.deleted ?? false,
 });
 
+/** Shows kept on this device from before roles had areas only say owner, editor or viewer. */
+const canFrom = (m) => (m.can ? merge([m.can]) : m.role === 'viewer' ? LOOK : EVERYTHING);
+
 class ShowStore {
   constructor(meta, recs) {
-    this.id = meta.id; this.role = meta.role; this.gone = false;
+    this.id = meta.id; this.title = meta.title; this.role = meta.role; this.can = canFrom(meta); this.gone = false; this.views = new Map();
     this.recs = new Map(recs.map((r) => [r.id, r]));
     this.unsaved = []; this.writes = Promise.resolve(); this.undoStack = []; this.redoStack = [];
     this.subs = new Set(); this.status = { state: 'saved', pending: 0 }; this.version = 0;
   }
-  get canEdit() { return this.role !== 'viewer'; }
+  get canEdit() { return changes(this.can); }
+  sees(area) { return this.can[area] > 0; }
+  /** This show as one part of the site uses it: the same thing, with `canEdit` saying whether that part may be changed. */
+  as(area) {
+    if (!this.views.has(area)) {
+      const bound = new Map(), me = this;
+      this.views.set(area, new Proxy(this, { get(t, k) {
+        if (k === 'canEdit') return me.can[area] > (area === 'settings' ? 0 : 1);
+        const v = Reflect.get(t, k, t); if (typeof v !== 'function') return v;
+        if (bound.get(k)?.f !== v) bound.set(k, { f: v, call: v.bind(t) }); return bound.get(k).call;
+      } }));
+    }
+    return this.views.get(area);
+  }
   subscribe(f) { this.subs.add(f); return () => this.subs.delete(f); }
   emit() { this.version++; this.cache = new Map(); for (const f of this.subs) f(); }
   setStatus(state, error) { this.status = { ...this.status, state, error }; this.emit(); }
@@ -198,38 +215,42 @@ class ShowStore {
       await put('shows', meta = { ...meta, pendingCreate: false });
     }
     if (this.canEdit) for (const f of (await all('files', this.id)).filter((x) => x.pending)) {
-      await api('PUT', `/shows/${this.id}/files/${f.id}`, f.blob, { type: f.type });
+      try { await api('PUT', `/shows/${this.id}/files/${f.id}`, f.blob, { type: f.type }); } catch (e) { if (e.status !== 403) throw e; } // their role changed, and the change that used it is refused below
       await put('files', { ...f, pending: false });
     }
     const batch = out.slice(0, 400);
     const res = await api('POST', `/shows/${this.id}/sync`, {
-      since: this.cursor ?? meta.cursor ?? 0, clientId,
+      since: this.cursor ?? meta.cursor ?? 0, clientId, scope: meta.scope ?? (meta.role === 'owner' ? 'owner' : ''),
       ops: batch.map(({ seq, id, type, patch, deleted }) => ({ seq, id, type, patch, deleted })),
     });
-    const t = db.transaction(['shows', 'records', 'outbox'], 'readwrite'), ob = t.objectStore('outbox'), rs = t.objectStore('records');
+    const t = db.transaction(['shows', 'records', 'outbox', 'files'], 'readwrite'), ob = t.objectStore('outbox'), rs = t.objectStore('records');
     for (const o of batch) ob.delete(o.seq);
     const left = await wrap(ob.index('show').getAll(this.id));
     const changed = [];
-    for (const r of res.records) {
+    if (res.reset) { // what we may see has changed, or something was refused: take the server's copy, and what is still waiting to be sent on top
+      const got = new Map(res.records.map((r) => [r.id, { showId: this.id, id: r.id, type: r.type, data: r.data, deleted: r.deleted }])), fresh = meta.scope && meta.scope !== res.scope;
+      for (const o of left) got.set(o.id, applyOp(got.get(o.id), o));
+      for (const s of ['records', ...(fresh ? ['files'] : [])]) await new Promise((ok, no) => { const c = t.objectStore(s).index('show').openCursor(this.id); c.onerror = () => no(c.error); c.onsuccess = () => { if (!c.result) return ok(); if (!c.result.value.pending) c.result.delete(); c.result.continue(); }; });
+      for (const r of got.values()) { rs.put(r); changed.push(r); }
+    } else for (const r of res.records) {
       let rec = { showId: this.id, id: r.id, type: r.type, data: r.data, deleted: r.deleted };
       for (const o of left) if (o.id === r.id) rec = applyOp(rec, o);
       rs.put(rec); changed.push(rec);
     }
-    t.objectStore('shows').put({ ...meta, role: res.role, cursor: res.rev, title: this.show.title || meta.title });
+    t.objectStore('shows').put({ ...meta, role: res.role, can: res.can, scope: res.scope, cursor: res.rev, title: this.show.title || meta.title });
     await done(t);
+    if (res.reset) { // all at once, so nothing is ever drawn from a half-empty show
+      const known = new Set(changed.map((r) => r.id)); for (const o of this.unsaved) if (!known.has(o.id)) { known.add(o.id); changed.push({ showId: this.id, id: o.id, type: o.type, data: {}, deleted: false }); }
+      this.recs.clear(); this.undoStack = []; this.redoStack = [];
+    }
     for (let rec of changed) {
       for (const o of this.unsaved) if (o.id === rec.id) rec = applyOp(rec, o);
       this.recs.set(rec.id, rec);
     }
-    this.cursor = res.rev; this.role = res.role; this.status.pending = left.length;
-    if (res.rejected) { // we were made view-only: drop local edits and take the server's copy
-      const t2 = db.transaction(['records', 'outbox'], 'readwrite');
-      for (const s of ['records', 'outbox']) { const c = t2.objectStore(s).index('show').openCursor(this.id); c.onsuccess = () => { if (c.result) { c.result.delete(); c.result.continue(); } }; }
-      await done(t2);
-      this.recs.clear(); this.again = true;
-    }
+    this.cursor = res.rev; this.role = res.role; this.can = canFrom(res); this.status.pending = left.length;
+    if (res.refused) dispatchEvent(new CustomEvent('pc-refused', { detail: res.refused }));
     if (left.length) this.again = true;
-    if (changed.length) this.emit();
+    if (changed.length || res.reset) this.emit();
     this.fetchFiles();
   }
   /** Keep scripts and ground plans on this device so they open without a connection. */

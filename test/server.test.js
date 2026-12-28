@@ -41,7 +41,7 @@ test('invites give the role they were made with', async () => {
   await owner('POST', '/shows', { id: 's1', title: 'Our Show' });
   for (const [c, role, name] of [[editor, 'editor', 'ed'], [viewer, 'viewer', 'vi']]) {
     const { token } = (await owner('POST', '/shows/s1/invites', { role })).body;
-    assert.deepEqual((await c('GET', `/invite/${token}`)).body, { title: 'Our Show', role });
+    assert.deepEqual((await c('GET', `/invite/${token}`)).body, { title: 'Our Show', role: { editor: 'Editor', viewer: 'Viewer' }[role] });
     assert.equal((await c('POST', `/invite/${token}`, acct(name))).status, 200);
     assert.equal((await c('GET', '/shows')).body.shows[0].role, role);
   }
@@ -75,7 +75,7 @@ test('view only people can tick their own jobs and nothing else', async () => {
   await s(editor, 'J1', [job(6, 'j1', { 'n:e': { at: 7, text: 'Thanks', by: 'ed', byId: ed } })]); for (const bad of [{ 'n:e': null }, { 'n:e': { at: 8, text: 'x' } }, { 'n:b': { at: 8, text: '' } }, { 'n:b': { at: 8, text: 'x'.repeat(501) } }, {}]) assert.equal((await tick('j1', bad)).rejected, true, JSON.stringify(bad).slice(0, 60));
   assert.ok(!(await tick('j1', { 'n:a': null })).rejected);
   assert.ok(!(await tick('j1', { done: null })).rejected);
-  for (const [id, patch, x] of [['j2'], ['j5'], ['nope'], ['j1', { text: 'x' }], ['j1', { ...done, text: 'x' }], ['j1', done, { deleted: true }], ['j1', { done: 'yes' }], ['j1', done, { type: 'cue' }]]) assert.equal((await tick(id, patch, x)).rejected, true, id + JSON.stringify(patch));
+  for (const [id, patch, x] of [['j2'], ['j5'], ['nope'], ['j1', { text: 'x' }], ['j1', { ...done, text: 'x' }], ['j1', done, { deleted: true }], ['j1', { done: 'yes' }], ['new1', done, { type: 'cue' }]]) assert.equal((await tick(id, patch, x)).rejected, true, id + JSON.stringify(patch));
   const r = (await s(viewer, 'J2', [])).records; assert.equal(r.find((x) => x.id === 'j1').data.text, 'Sweep'); assert.ok(!r.some((x) => x.id === 'nope')); assert.ok(!r.find((x) => x.id === 'j2').data.done);
 });
 
@@ -92,8 +92,13 @@ test('checklist reminders', async () => {
   await s([{ id: 'd1', type: 'day', patch: { at: t0 + 7200e3, time: '21:30' } }]); await rem.check(t0 + 3700e3); assert.match((await got(viewer, vi))[1], /9:30 PM/, 'a new time gets a new reminder'); rem.changed(); await rem.check(t0 + 9000e3); assert.equal((await got(viewer, vi)).length, 2, 'not after it started');
   const now = Date.now(); await s([{ id: 'r1', type: 'run', patch: { startedAt: now, day: 'd1' } }]); assert.equal((await got(viewer, vi)).length, 2);
   await s([{ id: 'r1', type: 'run', patch: { breakAt: now } }]); assert.match((await got(viewer, vi))[2], /Intermission has started.*\n• Table$/); assert.equal((await got(editor, ed)).length, 2);
-  await s([{ id: 'show', type: 'show', patch: {} }, { id: 'rem', type: 'show', patch: { todo: [u(vi)] } }, { id: 'r1', type: 'run', patch: { breakAt: null, endedAt: now } }]); await s([{ id: 'r1', type: 'run', patch: { endedAt: now + 1 } }]);
-  assert.match((await got(viewer, vi))[3], /The show is over.*\n• Lock up$/); assert.equal((await got(viewer, vi)).length, 4); assert.equal((await got(editor, ed)).length, 2, 'a job for anyone goes to people with the tab');
+  const crew = (await owner('POST', '/shows/rem/roles', { name: 'Files', can: { files: 2 } })).body.id; await owner('PUT', `/shows/rem/members/${ed}/roles`, { roles: [crew] });
+  await s([{ id: 'r1', type: 'run', patch: { breakAt: null, endedAt: now } }]); await s([{ id: 'r1', type: 'run', patch: { endedAt: now + 1 } }]);
+  assert.match((await got(viewer, vi))[3], /The show is over.*\n• Lock up$/); assert.equal((await got(viewer, vi)).length, 4); assert.equal((await got(editor, ed)).length, 2, 'a job for anyone goes to people who can see the lists');
+  await s([{ id: 'd3', type: 'day', patch: { kind: 'perf', date: new Date(t0).toISOString().slice(0, 10), from: '18:00', to: '23:15', startAt: t0, endAt: t0 + 5 * 3600e3 } }, task('k6', 'pre', 'Mop', [u(vi)], { day: 'd3' })]);
+  await rem.check(t0 - 60e3); assert.equal((await got(viewer, vi)).length, 4); await rem.check(t0 + 1e3); assert.equal((await got(viewer, vi))[4], "Reminder Show: Today's To-Do List has started, and ends at 11:15 PM. Please do this before the show:\n• Mop");
+  await s([task('k7', 'mid', 'Chairs', [u(vi)], { day: 'd3' }), { id: 'd3', type: 'day', patch: { open: { mid: Date.now() }, went: { fake: 1 } } }]); assert.match((await got(viewer, vi))[5], /Chairs$/, 'opened by hand');
+  await owner('PUT', `/shows/rem/members/${ed}/roles`, { roles: [] });
   await s([{ id: 'rem', type: 'show', patch: { sm: ed } }]); assert.equal((await owner('GET', '/shows/rem/members')).body.sm, ed); await owner('DELETE', '/shows/rem');
 });
 
@@ -175,6 +180,45 @@ test('locked files stay shut without the password, however they are asked for', 
   await owner('POST', S + '/share', { on: false });
 });
 
+test('a role shows and changes only its own areas', async () => {
+  await owner('POST', '/shows', { id: 'ar', title: 'Areas' }); const S = '/shows/ar', asm = client(), me = (await owner('GET', '/me')).body.user.id;
+  const { token } = (await owner('POST', S + '/invites', { role: 'none' })).body; assert.equal((await asm('GET', `/invite/${token}`)).body.role, null); const uid = (await asm('POST', `/invite/${token}`, acct('asm'))).body.user.id;
+  let n = 0; const sync = async (c, id, ops = [], x = {}) => (await c('POST', S + '/sync', { clientId: id, since: 0, ops: ops.map((o) => ({ seq: ++n, patch: {}, ...o })), ...x })).body, types = (r) => [...new Set(r.records.map((x) => x.type))].sort();
+  await owner('PUT', S + '/files/pdf', new Uint8Array([1]), { 'X-File-Type': 'application/pdf' }); await owner('PUT', S + '/files/pic', new Uint8Array([2]), { 'X-File-Type': 'image/png' });
+  await sync(owner, 'OW', [{ id: 'ar', type: 'show', patch: { title: 'Areas', poster: 'pic' } }, { id: 'sc', type: 'script', patch: { fileId: 'pdf' } }, { id: 'c', type: 'cue', patch: { number: '1' } }, { id: 'ch', type: 'chart', patch: { name: 'One' } }, { id: 'd', type: 'day', patch: { kind: 'perf', date: '2027-01-01', startAt: 1, endAt: 2 } }, { id: 't', type: 'task', patch: { day: 'd', when: 'pre', text: 'Sweep', who: [] } }, { id: 'f', type: 'folder', patch: { name: 'F' } }, { id: 'r', type: 'run', patch: { startedAt: 5 } }]);
+  // Without a role: on the show, and nothing in it.
+  let r = await sync(asm, 'AS', [], { scope: '' }); assert.deepEqual(r.records, []); assert.equal(r.scope, '00000000'); assert.ok(!(await asm('GET', '/chat')).body.channels.length); assert.equal((await asm('GET', '/chat/messages?channel=show:ar')).status, 404);
+  let team = (await asm('GET', S + '/members')).body; assert.deepEqual(team.members.map((p) => p.name).sort(), ['asm', 'olive']); assert.ok(!team.members.find((p) => p.name === 'olive').email); assert.deepEqual((await asm('GET', '/chat')).body.people.map((p) => p.name), ['olive']);
+  for (const u of ['/files/pdf', '/files/pic', '/unlocked', '/backups', '/drive/f']) assert.equal((await asm('GET', S + u)).status, 403, u); assert.deepEqual((await asm('GET', S + '/share')).body, { token: null, script: null, scriptCues: true });
+  // An assistant who can see the To-Do list sees that, and nothing else.
+  const role = async (name, can) => (await owner('POST', S + '/roles', { name, can })).body.id, give = (...roles) => owner('PUT', `${S}/members/${uid}/roles`, { roles }), todo = await role('ASM', { todo: 1, nonsense: 9, script: 'x' }); await give(todo);
+  r = await sync(asm, 'AS', [], { since: 999, scope: '00000000' }); assert.equal(r.reset, true); assert.deepEqual(types(r), ['day', 'show', 'task']); assert.equal((await asm('GET', S + '/files/pic')).status, 200); assert.equal((await asm('GET', S + '/files/pdf')).status, 404);
+  assert.ok(!(await sync(asm, 'AS', [], { since: 999, scope: r.scope })).reset);
+  r = await sync(asm, 'AS', [{ id: 'c', type: 'cue', patch: { number: '9' } }, { id: 't', type: 'cue', patch: { text: 'Hacked' } }, { id: 't', type: 'task', patch: { done: { at: 5 } } }, { id: 'ar', type: 'show', patch: { title: 'Mine' } }], { scope: r.scope }); assert.match(r.refused, /role/); assert.equal(r.reset, true);
+  const job = r.records.find((x) => x.id === 't').data; assert.equal(job.text, 'Sweep'); assert.equal(job.done.by, 'asm', 'the rest of what was sent still counts'); assert.equal(r.records.find((x) => x.id === 'ar').data.title, 'Areas');
+  // Several roles add up. Each area is changed only by those whose role says so.
+  const charts = await role('Movement', { charts: 2, chat: 1 }), caller = await role('Caller', { call: 2 }); await give(todo, charts); r = await sync(asm, 'AS', [{ id: 'ch', type: 'chart', patch: { name: 'Two' } }, { id: 'ar', type: 'show', patch: { width: 50 } }], { scope: '' }); assert.ok(!r.refused); assert.deepEqual(types(r), ['chart', 'day', 'show', 'task']); assert.equal(r.records.find((x) => x.id === 'ar').data.width, 50); assert.equal((await asm('GET', '/chat/messages?channel=show:ar')).status, 200);
+  await give(caller); r = await sync(asm, 'AS', [{ id: 'r', type: 'run', patch: { at: null } }], { scope: '' }); assert.ok(!r.refused); assert.deepEqual(types(r), ['cue', 'day', 'run', 'script', 'show']); assert.match((await sync(asm, 'AS', [{ id: 'c', type: 'cue', deleted: true }], { scope: '' })).refused, /role/); assert.equal((await asm('GET', S + '/files/pdf')).status, 200);
+  await owner('PUT', `${S}/members/${uid}`, { role: 'owner' }); assert.equal((await sync(asm, 'AS', [], { scope: '' })).scope, 'owner'); await owner('PUT', `${S}/members/${uid}`, { role: 'member' }); assert.equal((await sync(asm, 'AS', [], { scope: 'owner' })).reset, true);
+  assert.equal((await owner('PUT', `${S}/members/${uid}`, { role: 'nope' })).status, 400); assert.equal((await owner('PUT', `/admin/shows/ar/people/${uid}`, { role: todo })).status, 200); assert.deepEqual((await owner('GET', '/admin')).body.members.find((m) => m.userId === uid && m.showId === 'ar').roles, [todo]);
+  await owner('DELETE', S);
+});
+
+test('an owner can hold jobs back until they are happening', async () => {
+  await owner('POST', '/shows', { id: 'st', title: 'Strict' }); const S = '/shows/st', { token } = (await owner('POST', S + '/invites', { role: 'editor' })).body; await editor('POST', `/invite/${token}`, {});
+  let n = 0; const sync = async (c, id, ...ops) => (await c('POST', S + '/sync', { clientId: id, since: 0, scope: c === owner ? 'owner' : '22222111', ops: ops.map((o) => ({ seq: ++n, ...o })) })).body, H = 3600e3, now = Date.now(), rec = (r, id) => r.records.find((x) => x.id === id).data;
+  const task = (id, when) => ({ id, type: 'task', patch: { day: 'd', when, text: id, who: [], done: null } }), tick = async (id, at = Date.now()) => !(await sync(editor, 'E', { id, type: 'task', patch: { done: { at, by: 'ed' } } })).refused, untick = (id) => sync(editor, 'E', { id, type: 'task', patch: { done: null } });
+  await sync(owner, 'O', { id: 'd', type: 'day', patch: { kind: 'perf', date: '2027-01-01', startAt: now + H, endAt: now + 2 * H } }, task('pre', 'pre'), task('mid', 'mid'), task('post', 'post'), task('post2', 'post'));
+  assert.equal(await tick('post'), true, 'off until it is chosen'); await untick('post');
+  assert.match((await sync(editor, 'E', { id: 'st', type: 'show', patch: { strict: true } })).refused, /role/, 'only an owner chooses'); await sync(owner, 'O', { id: 'st', type: 'show', patch: { strict: true } });
+  for (const id of ['pre', 'mid', 'post']) assert.equal(await tick(id), false, id); let r = await sync(editor, 'E', { id: 'post', type: 'task', patch: { done: { at: 1, by: 'ed' }, text: 'Lock up' } }); assert.match(r.refused, /isn't happening now/); assert.equal(rec(r, 'post').done, null); assert.equal(rec(r, 'post').text, 'Lock up');
+  await sync(owner, 'O', { id: 'd', type: 'day', patch: { startAt: now - H } }); assert.equal(await tick('pre', now - 2 * H), false, 'ticked before it started'); assert.equal(await tick('pre'), true);
+  await sync(owner, 'O', { id: 'int', type: 'scene', patch: { name: 'Intermission', break: true } }, { id: 'r', type: 'run', patch: { startedAt: now, day: 'd', breakAt: now + 1, ['t:' + (now + 1)]: { kind: 'event', event: 'break' } } }); assert.equal(await tick('mid'), false, 'a hold is not intermission');
+  const at = Date.now(); r = await sync(owner, 'O', { id: 'r', type: 'run', patch: { breakAt: at, ['t:' + at]: { kind: 'event', event: 'break', id: 'int' } } }); assert.deepEqual(rec(r, 'd').went, { run: 'r', on: now, mid: at, post: null }); assert.equal(await tick('mid'), true); assert.equal(await tick('post'), false);
+  await sync(owner, 'O', { id: 'd', type: 'day', patch: { open: { post: Date.now() } } }); assert.equal(await tick('post'), true, 'opened by hand'); await sync(owner, 'O', { id: 'd', type: 'day', patch: { open: null } }); assert.equal(await tick('post2'), false); assert.equal(await tick('post'), true, 'already done');
+  await sync(owner, 'O', { id: 'r', type: 'run', patch: { breakAt: null, endedAt: Date.now() } }); assert.equal(await tick('post2'), true); await owner('DELETE', S);
+});
+
 test('a role can make people editors, for as long as they hold it', async () => {
   await owner('POST', '/shows', { id: 'r1', title: 'Roles' }); await owner('POST', '/shows', { id: 'r2', title: 'Other' });
   const crew = client(), crewId = (await crew('POST', `/invite/${(await owner('POST', '/shows/r1/invites', { role: 'viewer' })).body.token}`, acct('crew'))).body.user.id;
@@ -184,7 +228,7 @@ test('a role can make people editors, for as long as they hold it', async () => 
   assert.equal((await crew('POST', '/shows/r1/roles', { name: 'Me', access: 'editor' })).status, 403); assert.equal((await give([dsm], crew)).status, 403); assert.equal((await owner('POST', '/shows/r1/roles', { name: 'X', access: 'owner' })).status, 400);
   await give([cast, other]); assert.equal(await can(), false); // a role from another show gives nothing here
   await give([cast, dsm]); assert.equal(await can(), true); assert.equal((await crew('GET', '/shows')).body.shows.find((s) => s.id === 'r1').role, 'editor'); assert.equal((await give([dsm], crew)).status, 403);
-  const t = (await crew('GET', '/shows/r1/members')).body, m = t.members.find((x) => x.id === crewId); assert.equal(m.role, 'viewer'); assert.equal(m.access, 'editor'); assert.deepEqual(m.roles.sort(), [cast, dsm].sort()); assert.deepEqual(t.roles.map((r) => r.name), ['Cast', 'Deputy']);
+  const t = (await crew('GET', '/shows/r1/members')).body, m = t.members.find((x) => x.id === crewId); assert.equal(m.owner, false); assert.deepEqual(m.roles.sort(), [cast, dsm].sort()); assert.deepEqual(t.roles.map((r) => r.name), ['Cast', 'Deputy', 'Viewer']);
   await owner('PUT', `/shows/r1/roles/${dsm}`, { name: 'Deputy', access: 'viewer' }); assert.equal(await can(), false);
   await owner('PUT', `/shows/r1/roles/${dsm}`, { name: 'Deputy', access: 'editor' }); assert.equal(await can(), true); await owner('DELETE', `/shows/r1/roles/${dsm}`); assert.equal(await can(), false);
   assert.equal((await owner('DELETE', `/shows/r1/members/${crewId}`)).status, 200);
