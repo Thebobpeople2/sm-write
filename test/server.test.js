@@ -98,6 +98,13 @@ test('checklist reminders', async () => {
   await s([{ id: 'd3', type: 'day', patch: { kind: 'perf', date: new Date(t0).toISOString().slice(0, 10), from: '18:00', to: '23:15', startAt: t0, endAt: t0 + 5 * 3600e3 } }, task('k6', 'pre', 'Mop', [u(vi)], { day: 'd3' })]);
   await rem.check(t0 - 60e3); assert.equal((await got(viewer, vi)).length, 4); await rem.check(t0 + 1e3); assert.equal((await got(viewer, vi))[4], "Reminder Show: Today's To-Do List has started, and ends at 11:15 PM. Please do this before the show:\n• Mop");
   await s([task('k7', 'mid', 'Chairs', [u(vi)], { day: 'd3' }), { id: 'd3', type: 'day', patch: { open: { mid: Date.now() }, went: { fake: 1 } } }]); assert.match((await got(viewer, vi))[5], /Chairs$/, 'opened by hand');
+  // The Stage Manager hears when the last job on a list is ticked: once, and not about their own ticks.
+  let vn = 0; const sm = async () => (await got(viewer, vi)).filter((b) => /all done/.test(b)), tick = async (tid, done = { at: 1 }) => { await viewer('POST', '/shows/rem/sync', { clientId: 'RV', since: 0, ops: [{ seq: ++vn, id: tid, type: 'task', patch: { done } }] }); await new Promise((ok) => setTimeout(ok, 150)); };
+  await owner('POST', '/push', { endpoint: 'https://fcm.googleapis.com/fcm/send/smdone', keys: { p256dh: 'B'.repeat(87), auth: 'a'.repeat(22) } }); await s([task('k8', 'mid', 'Lamps', [], { day: 'd3' })]);
+  await tick('k7'); assert.deepEqual(await sm(), []); pushes.length = 0; await tick('k8'); assert.equal((await sm()).length, 1); assert.match((await sm())[0], /^Reminder Show: Intermission is all done, 2 of 2 \(.*\)\. vi ticked the last job\.$/); assert.deepEqual(pushes.map((p) => [p.to, p.title]), [['smdone', 'olive']]);
+  await tick('k8', null); await tick('k8'); assert.equal((await sm()).length, 1, 'once for the same jobs'); await s([task('k9', 'mid', 'Late', [], { day: 'd3' })]); await tick('k9'); assert.equal((await sm()).length, 2, 'again after a job was added');
+  await s([{ id: 'k6', type: 'task', patch: { done: { at: 2 } } }]); assert.equal((await sm()).length, 2, 'not for their own tick'); await tick('k5'); assert.equal((await sm()).length, 2, 'only for real days');
+  await owner('POST', '/push/off', { endpoint: 'https://fcm.googleapis.com/fcm/send/smdone' });
   await owner('PUT', `/shows/rem/members/${ed}/roles`, { roles: [] });
   await s([{ id: 'rem', type: 'show', patch: { sm: ed } }]); assert.equal((await owner('GET', '/shows/rem/members')).body.sm, ed); await owner('DELETE', '/shows/rem');
 });

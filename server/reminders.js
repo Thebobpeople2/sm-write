@@ -1,7 +1,8 @@
 // Checklist reminders: when a day's list starts, when intermission starts, and when the show ends.
 // They go out as direct messages from the Stage Manager, with a notification in their name. To send them another way too, add it in `deliver`.
+import { createHash } from 'node:crypto';
 import { everyone } from './access.js';
-import { listTimes } from '../public/js/logic.js';
+import { listTimes, dayName } from '../public/js/logic.js';
 
 const HOUR = 3600e3;
 const clock12 = (t) => { const [h, m] = String(t).split(':').map(Number); return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; };
@@ -14,10 +15,10 @@ export async function stageManager(q, showId) {
 }
 
 export function reminders({ db, newId, push, site, isWatching }) {
-  async function deliver(showId, from, to, body) {
+  async function deliver(showId, from, to, body, title = from.name) {
     const channel = 'dm:' + [from.id, to].sort().join(':');
     if (to !== from.id) await db.q('insert into messages (id,channel,user_id,body,todo) values ($1,$2,$3,$4,$5)', [newId(), channel, from.id, body, showId]);
-    if (to === from.id || !isWatching(to, channel)) await push.tell(site(), [to], { title: from.name, body: body.length > 180 ? body.slice(0, 179) + '…' : body, url: `/#/show/${showId}/todo`, tag: 'todo:' + showId }, { direct: true });
+    if (to === from.id || !isWatching(to, channel)) await push.tell(site(), [to], { title, body: body.length > 180 ? body.slice(0, 179) + '…' : body, url: `/#/show/${showId}/todo`, tag: 'todo:' + showId }, { direct: true });
   }
   /** Tell everyone who still has something to do on one of a day's lists. Each reminder goes out once, whatever happens. */
   async function send(showId, day, when, key) {
@@ -61,5 +62,19 @@ export function reminders({ db, newId, push, site, isWatching }) {
     const [d] = await db.q("select data from records where show_id=$1 and id=$2 and type='day' and not deleted", [showId, dayId]); if (!d) return;
     for (const when of ['mid', 'post']) if (now - d.data.open?.[when] < HOUR / 2) await send(showId, { ...d.data, id: dayId }, when, when);
   }
-  return { check, run, opened, changed: () => { due = 0; } };
+  /** Someone ticked jobs: tell the Stage Manager about each list that is now all done. Once for the same jobs, however often one is unticked and ticked again. */
+  async function ticked(showId, ids, by, now = Date.now()) {
+    const lists = await db.q("select distinct data->>'day' as day, data->>'when' as \"when\" from records where show_id=$1 and type='task' and not deleted and id = any($2::text[])", [showId, ids]);
+    for (const { day: dayId, when } of lists) {
+      const name = { perf: { pre: 'Before the show', mid: 'Intermission', post: 'After the show' }, rehearsal: { pre: 'Before rehearsal', mid: 'Break', post: 'After rehearsal' } };
+      const [d] = await db.q("select data from records where show_id=$1 and id=$2 and type='day' and not deleted", [showId, dayId]); if (!d || now - listTimes(d.data).end > 12 * HOUR) continue; // a usual list, or old news from a device that was offline
+      const jobs = await db.q("select id, data->'done' done from records where show_id=$1 and type='task' and not deleted and data->>'day'=$2 and data->>'when'=$3 order by id", [showId, dayId, when]); if (!jobs.length || jobs.some((j) => !j.done)) continue;
+      const sm = await stageManager(db.q, showId); if (!sm || sm.id === by.id) continue; // they ticked the last one themselves
+      const key = `done:${when}:${createHash('sha256').update(jobs.map((j) => j.id).join()).digest('hex').slice(0, 16)}`;
+      if (!(await db.q('insert into reminded values ($1,$2,$3) on conflict do nothing returning day_id', [showId, dayId, key])).length) continue;
+      const [show] = await db.q('select title from shows where id=$1', [showId]);
+      await deliver(showId, by, sm.id, `${show.title}: ${name[d.data.kind === 'rehearsal' ? 'rehearsal' : 'perf'][when]} is all done, ${jobs.length} of ${jobs.length} (${dayName(d.data.date)}). ${by.name} ticked the last job.`, sm.name);
+    }
+  }
+  return { check, run, opened, ticked, changed: () => { due = 0; } };
 }
