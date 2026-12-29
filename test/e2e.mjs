@@ -113,7 +113,7 @@ await btn(a, 'Undo').click(); await a.waitForTimeout(500);
 
 for (const [name, out] of [[/Print the script/, 'book'], [/Print stage charts/, 'charts'], [/Print a cue sheet/, 'cues']]) {
   await a.evaluate(() => { window.print = () => { window.__printed = true; }; window.__printed = false; });
-  await btn(a, 'Print').click(); await a.locator('.choices button').filter({ hasText: name }).click(); await a.waitForFunction(() => window.__printed, null, { timeout: 20000 });
+  await btn(a, 'Print').click(); await a.locator('.choices button').filter({ hasText: name }).click(); await a.waitForFunction(() => window.__printed, null, { timeout: 20000 }); assert.equal(await a.locator('#print .scene-mark').count(), 0);
   const buf = await a.pdf({ preferCSSPageSize: true, printBackground: true }); if (OUT) writeFileSync(`${OUT}/${out}.pdf`, buf); await a.evaluate(() => dispatchEvent(new Event('afterprint'))); assert.ok(buf.length > 5000);
 }
 step('print views');

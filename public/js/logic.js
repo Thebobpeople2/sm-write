@@ -108,7 +108,7 @@ export const isPlace = (s) => s.kind === 'scene' || s.kind === 'break';
 export const breakName = (scenes) => { const n = scenes.filter((s) => s.break).length; return n ? `Intermission ${n + 1}` : 'Intermission'; };
 
 /** Where scenes start and end on the script, for those that were marked there. */
-export const sceneMarks = (scenes) => scenes.flatMap((s) => [s.page && s.y != null && { id: s.id, name: s.name, end: false, ...(s.break ? { break: true } : {}), page: s.page, y: s.y }, s.page && !s.break && s.endY != null && { id: s.id, name: s.name, end: true, page: s.endPage || s.page, y: s.endY }].filter(Boolean));
+export const sceneMarks = (scenes) => scenes.flatMap((s) => [s.page && s.y != null && { id: s.id, name: s.name, end: false, page: s.page, y: s.y }, s.page && s.endY != null && { id: s.id, name: s.name, end: true, page: s.endPage || s.page, y: s.endY }].filter(Boolean));
 /** The change that puts a scene's start or end at a place on the script, or null if the end would come before the start. */
 export function markScene(s, end, { page, y }) {
   const last = s.endPage || s.page;

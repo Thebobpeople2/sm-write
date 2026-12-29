@@ -104,12 +104,14 @@ function Loaded({ store, tab: asked, chartId, item, user, signIn }) {
   const [printing, setPrinting] = useState(false), [chart, setChart] = useState(null);
   // Following a run on the Call tab: ask more often, so this screen keeps up with the one that is calling.
   const following = asked === 'call' && store.sees('call') && store.list('run').some((r) => !r.endedAt && r.device !== getClientId());
+  const calling = asked === 'call' && store.sees('call'), paired = calling && (store.others.length > 0 || store.list('run').some((r) => !r.endedAt));
+  useEffect(() => { if (!calling) return; store.here = true; return () => { store.here = false; store.sync(); }; }, [store, calling]);
   useEffect(() => {
     const f = () => { if (document.visibilityState === 'visible' && store.status.state !== 'signedout') store.sync(); };
-    store.sync(); const t = setInterval(f, following ? 1000 : 4000);
+    store.sync(); const t = setInterval(f, following ? 1000 : paired ? 2000 : 4000);
     addEventListener('online', f); addEventListener('focus', f);
     return () => { clearInterval(t); removeEventListener('online', f); removeEventListener('focus', f); };
-  }, [store, following]);
+  }, [store, following, paired, calling]);
   useEffect(() => { const f = (e) => toast(e.detail); addEventListener('pc-refused', f); return () => removeEventListener('pc-refused', f); }, []);
   useEffect(() => { const t = setTimeout(() => autoSave(store), 6000); return () => clearTimeout(t); }, [store]);
   useEffect(() => {

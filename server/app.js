@@ -324,8 +324,8 @@ export function createApp(db, { sendPush } = {}) {
   async function announce(req, channel, body) {
     const direct = channel.startsWith('dm:'), me = req.user, [, a, b] = channel.split(':');
     const to = direct ? [a === me.id ? b : a] : (await everyone(db.q, a)).filter((m) => m.id !== me.id && m.can.chat).map((m) => m.id);
-    const line = body.length > 180 ? body.slice(0, 179) + '…' : body, title = direct ? me.name : (await db.q('select title from shows where id=$1', [a]))[0]?.title;
-    await push.tell(siteUrl(req), to.filter((u) => !isWatching(u, channel)), { title, body: direct ? line : `${me.name}: ${line}`, url: '/#/chat/' + encodeURIComponent(channel), tag: channel }, { direct });
+    const line = body.length > 180 ? body.slice(0, 179) + '…' : body, show = direct ? '' : (await db.q('select title from shows where id=$1', [a]))[0]?.title;
+    await push.tell(siteUrl(req), to.filter((u) => !isWatching(u, channel)), { title: me.name, body: direct ? line : `${line}\n${show}`, url: '/#/chat/' + encodeURIComponent(channel), tag: channel }, { direct });
   }
   api.get('/chat', auth, async (req, res) => {
     const me = req.user.id;
@@ -370,7 +370,7 @@ export function createApp(db, { sendPush } = {}) {
     throttle('quick|' + req.user.id, 40);
     if (!(await db.q('insert into messages (id,channel,user_id,body) values ($1,$2,$3,$4) on conflict (id) do nothing returning id', [id, channel, req.user.id, body])).length) return res.json({ reached: 0, missed: [] });
     const to = (await everyone(db.q, showId)).filter((m) => m.id !== req.user.id && Object.values(m.can).some(Boolean)), [show] = await db.q('select title from shows where id=$1', [showId]);
-    const tell = (ids, url) => push.tell(siteUrl(req), ids, { title: show.title, body, url, tag: 'quick:' + showId }, { direct: true, ttl: 900 });
+    const tell = (ids, url) => push.tell(siteUrl(req), ids, { title: req.user.name, body: `${body}\n${show.title}`, url, tag: 'quick:' + showId }, { direct: true, ttl: 900 });
     const sent = await Promise.all([tell(to.filter((m) => m.can.chat).map((m) => m.id), '/#/chat/' + encodeURIComponent(channel)), tell(to.filter((m) => !m.can.chat).map((m) => m.id), '/#/show/' + showId)]), got = sent.flatMap((s) => s.who);
     const missed = await db.q('select name from users where id = any($1::text[]) and not suspended order by name', [to.map((m) => m.id).filter((u) => !got.includes(u))]);
     res.json({ reached: got.length, missed: missed.map((u) => u.name) });
@@ -398,7 +398,7 @@ export function createApp(db, { sendPush } = {}) {
       await q("insert into messages (id,channel,user_id,body,appeal) values ($1,$2,$3,$4,'pending')", [newId(), channel, u.id, body]);
     });
     res.json({ held: await held(u) });
-    if (!isWatching(top, channel)) push.tell(siteUrl(req), [top], { title: `${u.name} is appealing their suspension`, body: body.slice(0, 180), url: '/#/chat/' + encodeURIComponent(channel), tag: channel }, { direct: true });
+    if (!isWatching(top, channel)) push.tell(siteUrl(req), [top], { title: u.name, body: `Appeal against suspension: ${body.slice(0, 180)}`, url: '/#/chat/' + encodeURIComponent(channel), tag: channel }, { direct: true });
   });
   api.post('/appeals/:mid', auth, async (req, res) => {
     need(req.user.id === await siteOwner(), 403, "Only the site's owner can answer an appeal."); need(typeof req.body?.approve === 'boolean', 400, 'Bad request.');
@@ -474,7 +474,7 @@ export function createApp(db, { sendPush } = {}) {
     const to = String(req.body?.to || ''), all = to === 'all', body = text(req.body?.body, 180) || 'This is a test. Notifications are working.', who = all ? null : await person(db.q, to);
     throttle('ping|' + req.user.id, 30);
     const ids = all ? (await db.q('select distinct user_id id from push_subs')).map((r) => r.id) : [who.id];
-    const { who: _, ...out } = await push.tell(siteUrl(req), ids, { title: 'SM Write test', body, url: '/#/', tag: 'ping' }, { direct: true });
+    const { who: _, ...out } = await push.tell(siteUrl(req), ids, { title: req.user.name, body, url: '/#/', tag: 'ping' }, { direct: true });
     await note(req, `Sent a test ping to ${all ? 'everyone with notifications on' : who.name}`); res.json(out);
   });
   api.put('/admin/signup', admin, async (req, res) => { const on = req.body?.on === true; await setSetting('signup', on ? 'on' : 'off'); await note(req, on ? 'Let anyone create an account' : 'Made new accounts invite only'); res.json({ ok: true }); });
@@ -688,6 +688,15 @@ export function createApp(db, { sendPush } = {}) {
     const went = wentOf(runId, r.deleted ? null : r.data, d.data.went, marked), key = (w) => w && [w.run, w.on, w.mid, w.post].join();
     if (key(went) !== key(d.data.went)) await q('update records set data = data || $3::text::jsonb, rev=$4 where show_id=$1 and id=$2', [showId, String(r.data.day), JSON.stringify({ went }), rev]);
   }
+  // Which devices have a show's Call page open. Someone who may not see the team is told of their own and of those who can call. Kept in memory: each says so again every few seconds, and one that goes quiet without leaving is lost.
+  const callPages = new Map(), DEVICES = new Set(['iPhone', 'iPad', 'phone', 'tablet', 'Chromebook', 'Mac', 'PC', 'computer']);
+  function together(req, clientId, here) {
+    const showId = req.params.id, on = callPages.get(showId) || new Map(), now = Date.now();
+    if (here !== undefined) on.delete(clientId); if (DEVICES.has(here) && req.can.call) on.set(clientId, { user: req.user.id, name: req.user.name, device: here, calls: req.can.call > 1, at: now });
+    for (const [id, d] of on) if (now - d.at > 5 * 60e3) on.delete(id);
+    on.size ? callPages.set(showId, on) : callPages.delete(showId);
+    return on.has(clientId) ? [...on].filter(([id, d]) => id !== clientId && (req.can.team || d.calls || d.user === req.user.id)).sort(([a], [b]) => (a < b ? -1 : 1)).map(([id, { at, calls, ...d }]) => ({ id, ...d, ...(now - at > 10e3 ? { lost: true } : {}) })) : undefined;
+  }
   api.post('/shows/:id/sync', member(), async (req, res) => {
     const { since: from = 0, clientId, ops = [], scope: had } = req.body || {}, showId = req.params.id, scope = req.owner ? 'owner' : scopeOf(req.can); let since = from;
     need(Number.isInteger(since) && ID.test(clientId || '') && Array.isArray(ops) && ops.length <= 500, 400, 'Bad sync request.');
@@ -723,7 +732,7 @@ export function createApp(db, { sendPush } = {}) {
       const records = await q('select id,type,data,deleted,rev from records where show_id=$1 and rev>$2 and rev<=$3 and type = any($4::text[]) order by rev', [showId, since, rev, readable(req.can)]);
       return { rev, records, ...(reset ? { reset: true } : {}), ...(no ? { refused: no } : {}), ...(no && had === undefined ? { rejected: true, rev: 0, records: [] } : {}) };
     });
-    res.json({ role: wordFor(req.owner, req.can), can: req.can, scope, ...out });
+    res.json({ role: wordFor(req.owner, req.can), can: req.can, scope, ...out, others: together(req, clientId, req.body.here) });
     if (ops.some((o) => o.type === 'day')) { remind.changed(); remind.check(); }
     for (const o of ops) if (o.type === 'day' && o.patch.open) remind.opened(showId, o.id).catch((e) => console.error('Reminders failed:', e.message));
     for (const id of new Set(ops.filter((o) => o.type === 'run' && (o.patch.breakAt || o.patch.endedAt)).map((o) => o.id))) remind.run(showId, id).catch((e) => console.error('Reminders failed:', e.message));

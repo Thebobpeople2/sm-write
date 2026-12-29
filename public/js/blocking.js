@@ -4,7 +4,7 @@ import { Board, useNotes } from './board.js';
 import { ChartPdf } from './chartpdf.js';
 import { occupants, planOf, freeSpot } from './stage.js';
 import { uid, byOrder, TRAY, chartsOn, blankPage, pageOrder, pageName, chartName, initials, numLook } from './logic.js';
-import { actorLook, ActorScale } from './look.js';
+import { actorLook, ActorScale, NumberScale } from './look.js';
 import { Bubble } from './overlay.js';
 
 /** Carry something from a list to wherever it is let go. A press that doesn't move counts as a tap. */
@@ -51,9 +51,9 @@ export function BlockPane({ store, page, first, sel, setSel, glow, onGlow, start
   return html`<section class="block-pane" aria-label="Blocking">
     <div class="toolbar"><strong class="grow">Blocking, ${pageName(page, first)}</strong>${here.length > 1 && html`<select aria-label="Chart for this page" value=${chart.id} onChange=${(e) => { setWhich(e.target.value); setSel(new Set()); }}>${here.map((c, i) => html`<option value=${c.id}>${i + 1}. ${chartName(c, first)}</option>`)}</select>`}
       <label class="check"><input type="checkbox" checked=${names} onChange=${(e) => setNames(e.target.checked)} />Names</label>
-      ${edit && html`<button class="tool" aria-pressed=${notes.tool === 'text'} onClick=${() => { disarm(); notes.setTool(notes.tool ? null : 'text'); }}>Add text</button><button class="tool" onClick=${notes.look}>Bubble style</button><button class="tool" onClick=${() => setDialog('size')}>Actor size</button><button class="tool" onClick=${() => setDialog('pdf')}>${planOf(show, chart) ? 'Change PDF' : 'Add PDF'}</button>`}
+      ${edit && html`<button class="tool" aria-pressed=${notes.tool === 'text'} onClick=${() => { disarm(); notes.setTool(notes.tool ? null : 'text'); }}>Add text</button><button class="tool" onClick=${notes.look}>Bubble style</button><button class="tool" onClick=${() => setDialog('size')}>Sizes</button><button class="tool" onClick=${() => setDialog('pdf')}>${planOf(show, chart) ? 'Change PDF' : 'Add PDF'}</button>`}
       <button class="tool" onClick=${onClose}>Close</button></div>
-    ${dialog === 'size' && html`<div class="size-row"><${ActorScale} store=${store} /><button onClick=${() => setDialog(null)}>Done</button></div>`}
+    ${dialog === 'size' && html`<div class="size-row"><${NumberScale} store=${store} /><${ActorScale} store=${store} /><button onClick=${() => setDialog(null)}>Done</button></div>`}
     <div class="stage-wrap"><${Board} key=${page + '/' + (which || '')} ...${{ store, chart, edit, sel, setSel, patch, clear, names }} hold=${board} glow=${notes.n ?? glow} onPlace=${arm != null ? (pos) => { notes.putNumber(arm, round(pos)); disarm(); } : notes.place} onOpen=${notes.open} />
       ${notes.tool ? html`<div class="floating add-bar"><span role="status">Click where the text starts.</span><button onClick=${() => notes.setTool(null)}>Cancel</button></div>` : notes.bar || (who && html`<div class="floating sel-bar"><span>${who.name}</span>${edit && html`${one[0] === 'p' && html`<button onClick=${() => notes.open(one)}>Edit</button>`}<button onClick=${() => clear([one])}>Take off</button>`}<button aria-label="Deselect" onClick=${() => setSel(new Set())}>✕</button></div>`)}</div>
     ${edit && html`<div class="actor-chips" role="group" aria-label="Cast and set">${people.map((p) => chip(p, 'p:' + p.id))}${pieces.map((p) => chip(p, 's:' + p.id))}${!people.length && html`<span class="hint">Add your cast on the Charts tab, then drag them here.</span>`}</div>`}

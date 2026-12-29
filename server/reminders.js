@@ -1,5 +1,5 @@
 // Checklist reminders: when a day's list starts, when intermission starts, and when the show ends.
-// They go out as direct messages from the Stage Manager, with a notification. To send them another way too, add it in `deliver`.
+// They go out as direct messages from the Stage Manager, with a notification in their name. To send them another way too, add it in `deliver`.
 import { everyone } from './access.js';
 import { listTimes } from '../public/js/logic.js';
 
@@ -14,10 +14,10 @@ export async function stageManager(q, showId) {
 }
 
 export function reminders({ db, newId, push, site, isWatching }) {
-  async function deliver(showId, from, to, body, title) {
+  async function deliver(showId, from, to, body) {
     const channel = 'dm:' + [from.id, to].sort().join(':');
     if (to !== from.id) await db.q('insert into messages (id,channel,user_id,body,todo) values ($1,$2,$3,$4,$5)', [newId(), channel, from.id, body, showId]);
-    if (to === from.id || !isWatching(to, channel)) await push.tell(site(), [to], { title, body: body.length > 180 ? body.slice(0, 179) + '…' : body, url: `/#/show/${showId}/todo`, tag: 'todo:' + showId }, { direct: true });
+    if (to === from.id || !isWatching(to, channel)) await push.tell(site(), [to], { title: from.name, body: body.length > 180 ? body.slice(0, 179) + '…' : body, url: `/#/show/${showId}/todo`, tag: 'todo:' + showId }, { direct: true });
   }
   /** Tell everyone who still has something to do on one of a day's lists. Each reminder goes out once, whatever happens. */
   async function send(showId, day, when, key) {
@@ -29,7 +29,7 @@ export function reminders({ db, newId, push, site, isWatching }) {
     const kind = day.kind === 'rehearsal' ? 'rehearsal' : 'show', lead = { pre: Number.isFinite(day.endAt) ? `Today's To-Do List has started, and ends at ${clock12(day.to)}. Please do this before the ${kind}:` : `${kind === 'show' ? 'The show' : 'Rehearsal'} starts at ${clock12(day.time)}. Please do this first:`, mid: `${kind === 'show' ? 'Intermission' : 'The break'} has started. Please do this now:`, post: `${kind === 'show' ? 'The show' : 'Rehearsal'} is over. Please do this before you go:` }[when];
     for (const p of people) {
       const mine = jobs.filter((j) => !Array.isArray(j.who) || !j.who.length || named(j.who, p));
-      if (mine.length) await deliver(showId, from, p.id, `${show.title}: ${lead}\n${mine.map((j) => '• ' + j.text).join('\n')}`, show.title).catch((e) => console.error('Reminder not sent:', e.message));
+      if (mine.length) await deliver(showId, from, p.id, `${show.title}: ${lead}\n${mine.map((j) => '• ' + j.text).join('\n')}`).catch((e) => console.error('Reminder not sent:', e.message));
     }
   }
 

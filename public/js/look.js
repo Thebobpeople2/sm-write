@@ -44,12 +44,14 @@ export function ActorBox({ store, id, onClose }) {
 /** One scale for every actor in the show. */
 export const ActorScale = ({ store }) => html`<${Slider} label="Size of all actors" value=${store.show.token} min=${0.2} max=${3} step=${0.05} words=${percent} onSave=${(token) => store.mutate([{ id: store.id, type: 'show', patch: { token } }])} />`;
 
+/** One size for every blocking number, on the script and on the charts, alone or in front of text. */
+export const NumberScale = ({ store, label = 'Size of all number circles' }) => { const l = numLook(store.show); return html`<${Slider} label=${label} value=${l.size} min=${5} max=${36} step=${0.5} words=${(v) => v + ' pt'} onSave=${(size) => store.mutate([{ id: store.id, type: 'show', patch: { numLook: { ...l, size } } }])} />`; };
 /** How the number bubbles look, on the script and the charts, for the whole show. */
 export function NumberLook({ store }) {
   const l = numLook(store.show), save = (p) => store.mutate([{ id: store.id, type: 'show', patch: { numLook: { ...l, ...p } } }]);
   return html`<div class="look"><svg class="look-now" viewBox="-32 -32 64 64" aria-hidden="true"><${Bubble} x=${0} y=${0} n="25" look=${l} k=${2} size=${11} /></svg><p class="hint">Every number looks like this, on the script and the charts, through the whole show.</p></div>
     <${ColorRow} label="Circle" value=${l.color} onPick=${(color) => save({ color })} /><${ColorRow} label="Border" value=${l.border} onPick=${(border) => save({ border })} /><${ColorRow} label="Number" value=${l.ink} onPick=${(ink) => save({ ink })} />
-    <${Slider} label="Size" value=${l.size} min=${5} max=${36} step=${0.5} words=${(v) => v + ' pt'} onSave=${(size) => save({ size })} /><${Slider} label="Border thickness" value=${l.line} min=${0} max=${5} step=${0.1} words=${(v) => v + ' pt'} onSave=${(line) => save({ line })} /><${FontPick} value=${l.font} onPick=${(font) => save({ font })} />`;
+    <${NumberScale} store=${store} /><${Slider} label="Border thickness" value=${l.line} min=${0} max=${5} step=${0.1} words=${(v) => v + ' pt'} onSave=${(line) => save({ line })} /><${FontPick} value=${l.font} onPick=${(font) => save({ font })} />`;
 }
 /** A number already placed: which one it is, and how all of them look. */
 export const NumberBox = ({ store, n, canLook, onNumber, onDelete, onClose }) => html`<${Modal} title=${n == null ? 'Number bubbles' : `Number ${n}`} onClose=${onClose}>

@@ -392,7 +392,7 @@ test('notifications go to the right people, and only while they are signed in', 
   assert.equal((await client()('GET', '/push')).status, 401); assert.equal((await amy('POST', '/push', { endpoint: 'https://evil.com/x', keys })).status, 400); assert.equal((await amy('POST', '/push', { endpoint: at('x').endpoint })).status, 400);
   const k = (await amy('GET', '/push')).body.key; assert.equal((await bo('GET', '/push')).body.key, k); assert.ok(!/privateKey/.test(JSON.stringify((await owner('GET', '/admin')).body)));
   await amy('POST', '/push', at('amy')); await bo('POST', '/push', { ...at('bo'), shows: false }); await owner('POST', '/push', at('own'));
-  assert.deepEqual(await say(owner, 'show:pn', 'Places'), ['amy']); assert.equal(pushes[0].title, 'Push Show'); assert.equal(pushes[0].body, 'olive: Places'); assert.equal(pushes[0].url, '/#/chat/show%3Apn');
+  assert.deepEqual(await say(owner, 'show:pn', 'Places'), ['amy']); assert.equal(pushes[0].title, 'olive', 'from whoever wrote it'); assert.equal(pushes[0].body, 'Places\nPush Show'); assert.equal(pushes[0].url, '/#/chat/show%3Apn');
   const real = webpush.generateRequestDetails(at('amy'), 'hello', pushes[0].o); assert.equal(real.headers.TTL, 86400); assert.match(real.headers.Authorization, /^vapid t=/); assert.ok(real.body.length > 20);
   const dm = 'dm:' + [me, boId].sort().join(':'); assert.deepEqual(await say(owner, dm, 'x'.repeat(400)), ['bo']); assert.equal(pushes[0].title, 'olive'); assert.equal(pushes[0].body.length, 180); assert.deepEqual(await say(bo, dm, 'hi'), ['own']);
   await amy('GET', '/chat/messages?channel=show:pn'); assert.deepEqual(await say(owner, 'show:pn', 'seen on screen'), []); // it is open in front of them
@@ -405,7 +405,7 @@ test('notifications go to the right people, and only while they are signed in', 
   // A quick message reaches everyone on the show, even with show chats off, and names who it couldn't reach.
   await owner('POST', '/push', at('own')); const cy = await mk('cy'), q = (c, id, body) => c('POST', '/shows/pn/quick', { id, body }); pushes.length = 0;
   assert.equal((await q(bo, 'qk0', 'Places')).status, 403); assert.equal((await q(owner, 'qk0', ' ')).status, 400);
-  assert.deepEqual((await q(owner, 'qk1', 'Places')).body, { reached: 2, missed: ['cy'] }); assert.deepEqual(pushes.map((p) => p.to).sort(), ['amy', 'bo']); assert.equal(pushes[0].o.TTL, 900); assert.equal(pushes[0].title, 'Push Show'); assert.equal(pushes[0].body, 'Places');
+  assert.deepEqual((await q(owner, 'qk1', 'Places')).body, { reached: 2, missed: ['cy'] }); assert.deepEqual(pushes.map((p) => p.to).sort(), ['amy', 'bo']); assert.equal(pushes[0].o.TTL, 900); assert.equal(pushes[0].title, 'olive'); assert.equal(pushes[0].body, 'Places\nPush Show');
   assert.equal((await q(owner, 'qk1', 'Places')).body.reached, 0); assert.equal(pushes.length, 2); assert.equal((await cy[0]('GET', '/chat/messages?channel=show:pn')).body.messages.at(-1).body, 'Places');
   await bo('POST', '/push/off', at('own')); assert.deepEqual(await say(bo, dm, 'still'), ['own']); // someone else's stays
   await owner('PUT', `/admin/users/${boId}`, { suspended: true }); assert.deepEqual(await say(owner, dm, 'held'), []); await owner('PUT', `/admin/users/${boId}`, { suspended: false }); assert.deepEqual(await say(owner, dm, 'back'), ['bo']);
@@ -428,4 +428,14 @@ test('someone suspended can appeal once, and only the owner answers', async () =
   assert.equal((await c('POST', '/appeal', { body: 'Second time' })).status, 200); m = await msg(); assert.equal((await owner('POST', '/appeals/' + m.id, { approve: true })).status, 200); assert.equal((await c('GET', '/me')).body.user.id, id); assert.equal((await msg()).appeal, 'approved');
   assert.equal((await owner('POST', '/chat/messages', { id: 'ap1', channel: dm, body: 'Welcome back' })).status, 200); assert.equal((await c('POST', '/chat/messages', { id: 'ap2', channel: dm, body: 'Thanks' })).status, 200); assert.equal((await c('POST', '/chat/messages', { id: 'ap3', channel: 'dm:' + [id, adminId].sort().join(':'), body: 'hi' })).status, 403);
   await owner('DELETE', `/admin/users/${id}`); await owner('DELETE', `/admin/users/${adminId}`);
+});
+
+test('devices with the Call page open know of each other', async () => {
+  await owner('POST', '/shows', { id: 'tg', title: 'Together' }); const v = client(); await v('POST', `/invite/${(await owner('POST', '/shows/tg/invites', { role: 'viewer' })).body.token}`, acct('tgv'));
+  const at = async (c, id, here) => (await c('POST', '/shows/tg/sync', { clientId: id, since: 0, ops: [], here })).body.others;
+  assert.equal(await at(owner, 'T1'), undefined, 'not on the page'); assert.deepEqual(await at(owner, 'T1', 'Mac'), []);
+  const [o] = await at(v, 'T2', 'iPad'); assert.equal(o.id, 'T1'); assert.equal(o.device, 'Mac'); assert.equal(o.name, 'olive'); assert.ok(!o.lost && !('at' in o));
+  assert.deepEqual((await at(owner, 'T1', 'Mac')).map((d) => [d.id, d.name]), [['T2', 'tgv']]); assert.equal(await at(v, 'T3', '<b>x</b>'), undefined);
+  const real = Date.now; Date.now = () => real() + 12e3; try { assert.equal((await at(owner, 'T1', 'Mac'))[0].lost, true); } finally { Date.now = real; }
+  await at(v, 'T2', false); assert.deepEqual(await at(owner, 'T1', 'Mac'), [], 'left the page'); await owner('DELETE', '/shows/tg');
 });

@@ -16,10 +16,10 @@ const clamp = (v, a, b) => Math.min(Math.max(a, b), Math.max(a, v));
 
 let ctx;
 const measured = new Map();
-export function textWidth(text, font = FONT) { // for a 1-unit font
-  const key = font === FONT ? text : font + '\n' + text;
+export function textWidth(text, font = FONT, weight = '') { // for a 1-unit font
+  const key = font === FONT && !weight ? text : weight + font + '\n' + text;
   if (!measured.has(key)) {
-    ctx ||= document.createElement('canvas').getContext('2d'); ctx.font = `100px ${font}`;
+    ctx ||= document.createElement('canvas').getContext('2d'); ctx.font = `${weight} 100px ${font}`;
     if (measured.size > 4000) measured.clear();
     measured.set(key, ctx.measureText(text).width / 100);
   }
@@ -92,8 +92,8 @@ export function Overlay({ placed, marks, depts, W, h, mg, activeIds, doneIds, se
         <text font-size=${(m.size || 14) * k} fill=${m.color}>${spans}</text>${sizer(m, x + w + 3, Y(m.y) + tall)}</g>`;
     })}
     ${marks.filter((m) => m.kind === 'num').map((m) => html`<g key=${m.id} class="num" data-mark=${m.id} data-n=${m.n} onPointerDown=${on(m, 'move')}><${Bubble} x=${X(m.x)} y=${Y(m.y)} n=${m.n} look=${look} k=${W / 612} ring=${selected === m.id || (glow != null && String(glow) === String(m.n))} /></g>`)}
-    ${scenes.map((m) => { const k = W / 612, y = Y(m.y), fs = 10 * k, t = m.break ? m.name : `${m.end ? 'End of' : 'Start of'} ${m.name}`, w = textWidth(t) * fs + 10 * k, x0 = X(-mg.l), x1 = X(1 + mg.r), x = x1 - w, top = m.end ? y - fs * 1.5 : y; // an end sits above its line and a start below, so the two never collide
-      return html`<g key=${m.id + m.end} class=${'scene-mark' + (m.end ? ' end' : '') + (m.break ? ' break' : '') + (pickedScene === m.id + m.end ? ' sel' : '')} data-scene=${m.id} onPointerDown=${grabScene && ((e) => grabScene(e, m))}>
+    ${scenes.map((m) => { const k = W / 612, y = Y(m.y), fs = 10 * k, t = `${m.end ? 'End of' : 'Start of'} ${m.name}`, w = textWidth(t, FONT, 'bold') * fs + 10 * k, x0 = X(-mg.l), x1 = X(1 + mg.r), x = x1 - w, top = m.end ? y - fs * 1.5 : y; // an end sits above its line and a start below, so the two never collide
+      return html`<g key=${m.id + m.end} class=${'scene-mark' + (m.end ? ' end' : '') + (pickedScene === m.id + m.end ? ' sel' : '')} data-scene=${m.id} onPointerDown=${grabScene && ((e) => grabScene(e, m))}>
       <path d=${`M${x0} ${y} H${x1}`} stroke-width=${1.6 * k} /><rect class="hit" x=${x0} y=${y - 6} width=${x1 - x0} height="12" /><rect class="flag" x=${x} y=${top} width=${w} height=${fs * 1.5} /><text x=${x + 5 * k} y=${top + fs * 1.1} font-size=${fs}>${t}</text></g>`; })}
     ${draft && html`<rect class="draft" stroke=${draft.color} fill=${draft.color} fill-opacity=${draft.solid ? 0.4 : 0} x=${X(draft.x)} y=${Y(draft.y)} width=${draft.w * W} height=${draft.h * h} />`}
   </svg>`;

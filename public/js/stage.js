@@ -22,8 +22,9 @@ export const ITEM = /^[psnt]:/;
 /** A point, as on a page 612 points wide, in the chart's own measure. */
 export const pointOf = (s, chart) => chartBox(s, chart)[2] / 612;
 /** Text on a chart, laid out from its top left corner: the lines, and room for the number in front. */
+/** `t.num` is the size of the number in front, the same for every number in the show. */
 export function noteBox(t, pt, width = t.w) {
-  const fs = (t.size || 11) * pt, num = t.n ? fs * 0.8 : 0, r = num * 0.95, indent = num ? 2 * r + fs * 0.4 : 0, w = (width || 200) * pt, lh = fs * TEXT_LINE;
+  const fs = (t.size || 11) * pt, num = t.n ? (t.num || 11) * pt : 0, r = num * 0.95, indent = num ? 2 * r + fs * 0.4 : 0, w = (width || 200) * pt, lh = fs * TEXT_LINE;
   const rows = wrapWords(t.text, Math.max(fs, w - indent) / fs, (x) => textWidth(x, t.font)), off = Math.max(0, r - lh / 2);
   return { rows, fs, lh, r, num, indent, w, off, h: Math.max(2 * r, off + rows.length * lh) };
 }
@@ -95,7 +96,7 @@ export function Stage({ store, chart, prev, planUrl, flip, names, selected, focu
         ${names && html`<text class="name" font-size=${tag} text-anchor="middle" y=${r + tag * 1.06}>${pf.name}</text>`}</g>`;
     })}
     ${occupants(chart, 't:').map(([k, p0]) => {
-      const t = { ...noteLook(), ...at(k, p0) }, b = noteBox(t, pt), x = X(t.x) - (flip ? b.w : 0), y = Y(t.y) - (flip ? b.h : 0);
+      const t = { ...noteLook(), ...at(k, p0) }, b = noteBox({ ...t, num: nl.size }, pt), x = X(t.x) - (flip ? b.w : 0), y = Y(t.y) - (flip ? b.h : 0);
       return html`<g key=${k} data-key=${k} class=${'note' + (sel.has(k) ? ' sel' : '') + (lit(t.n) ? ' lit' : '')} transform=${`translate(${x} ${y})`}>
         <rect class="note-hit" x=${-2 * pt} y=${-2 * pt} width=${b.w + 4 * pt} height=${b.h + 4 * pt} stroke-width=${1.4 * pt} />${t.n && html`<${Bubble} x=${b.r} y=${Math.max(b.r, b.lh / 2)} n=${t.n} look=${nl} k=${pt} size=${b.num / pt} />`}
         <text font-size=${b.fs} fill=${t.color} style=${{ fontFamily: t.font }}>${b.rows.map((l, i) => html`<tspan x=${b.indent} y=${b.off + (i + 0.95) * b.lh - b.fs * 0.12}>${l || '\u00a0'}</tspan>`)}</text>

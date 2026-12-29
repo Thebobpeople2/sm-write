@@ -144,10 +144,10 @@ test('the pre-show is called before the first scene', () => {
   const steps = L.buildSteps(cs, sc); assert.equal(L.nextStep(steps, { id: 'h', page: 0, y: 2, i: 1 }), 2);
 });
 
-test('an intermission is a step of its own, marked at one place', () => {
+test('an intermission is a step of its own, with a start and an end', () => {
   const c = (id, page) => ({ id, kind: 'cue', page, y: 0.5, dept: 'd', number: id }), scenes = [{ id: 's1', name: 'One', page: 1, y: 0, order: 1 }, { id: 'i', name: 'Intermission', break: true, page: 2, y: 0.2, endY: 0.9, order: 2 }, { id: 's2', name: 'Two', page: 2, y: 0.3, order: 3 }], steps = L.buildSteps([c('a', 1), c('b', 2)], scenes);
   assert.deepEqual(steps.map((s) => s.kind), ['scene', 'cue', 'break', 'scene', 'cue']); assert.equal(L.nextStep(steps, { id: 'gone', kind: 'break', i: 2 }), 2); assert.equal(L.cueLabel(steps[2].cues[0], new Map()), 'Intermission');
-  assert.deepEqual(L.sceneMarks(scenes).filter((m) => m.id === 'i').map((m) => m.end), [false]); assert.equal(L.breakName(scenes), 'Intermission 2'); assert.equal(L.breakName([]), 'Intermission');
+  assert.deepEqual(L.sceneMarks(scenes).filter((m) => m.id === 'i').map((m) => m.end), [false, true], 'a start and an end, like any scene'); assert.equal(L.breakName(scenes), 'Intermission 2'); assert.equal(L.breakName([]), 'Intermission');
   assert.ok(!L.practiceRows({ startedAt: 0 }, steps, { i: 4 }).length);
 });
 

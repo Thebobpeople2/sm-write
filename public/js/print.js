@@ -6,7 +6,7 @@ import { theScript, deptMap } from './script.js';
 import { downloadScript, downloadMarked } from './scriptpdf.js';
 import { Overlay, settle, margins, pageTotal } from './overlay.js';
 import { Layers, useLayers } from './layers.js';
-import { byOrder, scriptOrder, pageRef, cueLabel, isVisible, sceneMarks, numLook, chartName } from './logic.js';
+import { byOrder, scriptOrder, pageRef, cueLabel, isVisible, numLook, chartName } from './logic.js';
 
 const root = () => document.getElementById('print');
 export async function run(content, landscape, urls = []) {
@@ -46,7 +46,7 @@ export function PrintDialog({ store, onClose }) {
       const W = 1000, h = W * doc.ratios[n - 1];
       const placed = settle(cues.filter((q) => q.page === n && isVisible(q, hidden)), depts, mg, doc.ratios[n - 1]), marks = store.list('mark').filter((m) => m.page === n && isVisible(m, hidden)).sort(byOrder);
       pages.push(html`<section class="sheet book-sheet"><div class="book-page" style=${{ aspectRatio: `${total} / ${doc.ratios[n - 1]}` }}><img src=${u} style=${{ left: 100 * mg.l / total + '%', width: 100 / total + '%' }} />
-        <${Overlay} ...${{ placed, marks, depts, W, h, mg, look: numLook(store.show), scenes: sceneMarks(store.list('scene')).filter((m) => m.page === n) }} /></div></section>`);
+        <${Overlay} ...${{ placed, marks, depts, W, h, mg, look: numLook(store.show) }} /></div></section>`);
     }
     await run(html`${pages}`, false, urls);
   });

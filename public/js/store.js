@@ -25,6 +25,8 @@ export async function api(method, url, body, { type, raw } = {}) {
 
 let db, clientId, dbName;
 export const getClientId = () => clientId;
+/** What to call this device when another one says it is connected to it. */
+const device = () => { const u = navigator.userAgent, touch = navigator.maxTouchPoints > 1; return /iPhone/.test(u) ? 'iPhone' : /iPad/.test(u) || (/Macintosh/.test(u) && touch) ? 'iPad' : /Android/.test(u) ? (/Mobile/.test(u) ? 'phone' : 'tablet') : /CrOS/.test(u) ? 'Chromebook' : /Macintosh/.test(u) ? 'Mac' : /Windows/.test(u) ? 'PC' : 'computer'; };
 export async function openLocal(userId) {
   const name = 'prompt-corner-' + userId;
   if (db && dbName === name) return; // opening it twice would stop signing out from clearing this device
@@ -126,6 +128,7 @@ class ShowStore {
     this.id = meta.id; this.title = meta.title; this.role = meta.role; this.can = canFrom(meta); this.gone = false; this.views = new Map();
     this.recs = new Map(recs.map((r) => [r.id, r]));
     this.unsaved = []; this.writes = Promise.resolve(); this.undoStack = []; this.redoStack = [];
+    this.here = undefined; this.others = []; // on the Call page, and which other devices are
     this.subs = new Set(); this.status = { state: 'saved', pending: 0 }; this.version = 0;
   }
   get canEdit() { return changes(this.can); }
@@ -221,8 +224,11 @@ class ShowStore {
     const batch = out.slice(0, 400);
     const res = await api('POST', `/shows/${this.id}/sync`, {
       since: this.cursor ?? meta.cursor ?? 0, clientId, scope: meta.scope ?? (meta.role === 'owner' ? 'owner' : ''),
+      ...(this.here === undefined ? {} : { here: this.here && device() }),
       ops: batch.map(({ seq, id, type, patch, deleted }) => ({ seq, id, type, patch, deleted })),
     });
+    if (this.here === false) this.here = undefined; // said once
+    const met = JSON.stringify(res.others || []) !== JSON.stringify(this.others); this.others = res.others || [];
     const t = db.transaction(['shows', 'records', 'outbox', 'files'], 'readwrite'), ob = t.objectStore('outbox'), rs = t.objectStore('records');
     for (const o of batch) ob.delete(o.seq);
     const left = await wrap(ob.index('show').getAll(this.id));
@@ -250,7 +256,7 @@ class ShowStore {
     this.cursor = res.rev; this.role = res.role; this.can = canFrom(res); this.status.pending = left.length;
     if (res.refused) dispatchEvent(new CustomEvent('pc-refused', { detail: res.refused }));
     if (left.length) this.again = true;
-    if (changed.length || res.reset) this.emit();
+    if (changed.length || res.reset || met) this.emit();
     this.fetchFiles();
   }
   /** Keep scripts and ground plans on this device so they open without a connection. */
