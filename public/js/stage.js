@@ -52,7 +52,7 @@ export function chartBox(s, chart, flip) {
 export const zoomBox = ([x, y, w, h], view) => (view ? [view.x - w / view.k / 2, view.y - h / view.k / 2, w / view.k, h / view.k] : [x, y, w, h]);
 
 /** x: + is stage left. y: + is upstage from the stage edge. Drawn with the audience at the bottom, or flipped. */
-export function Stage({ store, chart, prev, planUrl, flip, names, selected, focus, moved, svgRef, view, glow, live, children, ...events }) {
+export function Stage({ store, chart, prev, planUrl, flip, selected, focus, moved, svgRef, view, glow, live, children, ...events }) {
   const s = store.show, W = s.width, D = s.depth, G = s.wing, f = flip ? -1 : 1, unit = Math.max(W / 40, 0.2), plan = planOf(s, chart), whole = plan?.page, pt = pointOf(s, chart), nl = numLook(s), lit = (n) => glow != null && n != null && String(glow) === String(n);
   const X = (x) => f * x, Y = (y) => -f * y;
   const vb = chartBox(s, chart, flip);
@@ -90,10 +90,9 @@ export function Stage({ store, chart, prev, planUrl, flip, names, selected, focu
     })}
     ${occupants(chart, 'p:').map(([k, p0]) => {
       const pf = people.get(k.slice(2)); if (!pf) return null;
-      const p = at(k, p0), l = actorLook(pf), r = R * l.size, tag = 0.8 * Math.min(unit, Math.max(r, 0.55 * unit));
+      const p = at(k, p0), l = actorLook(pf), r = R * l.size;
       return html`<g key=${k} data-key=${k} class=${'person' + (sel.has(k) ? ' sel' : '') + (focus && focus !== k ? ' dim' : '')} transform=${`translate(${X(p.x)} ${Y(p.y)})`}>
-        <circle class="disc" r=${r} fill=${pf.color} stroke=${l.border} stroke-width=${0.18 * r * l.line} />${sel.has(k) && html`<circle class="ring" r=${r * (1 + 0.09 * l.line) + 0.2 * unit} stroke-width=${0.16 * unit} />`}<text class="ini" font-size=${r * 0.95 * l.ini} fill=${l.ink} style=${l.font ? { fontFamily: l.font } : {}} text-anchor="middle" dy=".36em">${pf.short || initials(pf.name)}</text>
-        ${names && html`<text class="name" font-size=${tag} text-anchor="middle" y=${r + tag * 1.06}>${pf.name}</text>`}</g>`;
+        <title>${pf.name}</title><circle class="disc" r=${r} fill=${pf.color} stroke=${l.border} stroke-width=${0.18 * r * l.line} />${sel.has(k) && html`<circle class="ring" r=${r * (1 + 0.09 * l.line) + 0.2 * unit} stroke-width=${0.16 * unit} />`}<text class="ini" font-size=${r * 0.95 * l.ini} fill=${l.ink} style=${l.font ? { fontFamily: l.font } : {}} text-anchor="middle" dy=".36em">${pf.short || initials(pf.name)}</text></g>`;
     })}
     ${occupants(chart, 't:').map(([k, p0]) => {
       const t = { ...noteLook(), ...at(k, p0) }, b = noteBox({ ...t, num: nl.size }, pt), x = X(t.x) - (flip ? b.w : 0), y = Y(t.y) - (flip ? b.h : 0);

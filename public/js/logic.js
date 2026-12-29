@@ -77,12 +77,13 @@ export const scriptOrder = (cues) => placeCues(cues).map((x) => x.c);
 
 /** Things the caller says, in order. These go together on one GO, at the place of the first: cues grouped by hand
     (the same `group`), cues marked on the same words, and a cue joined to the one above it (`joined`).
-    `joined: false` keeps a cue on its own.
+    `joined: false` keeps a cue on its own. A countdown in a group is a step right after the group's call, and starts with it.
     Cues marked `pre` are the pre-show: they come first, before any scene. Those not written on the script are on page 0.
     Scenes come in their own order, each before the cue it was moved to, or else at the top of its first page. */
 export function buildSteps(cues, scenes = []) {
-  const calls = [], groups = new Map(), live = cues.filter((x) => x.kind !== 'note'); let was, prev, early = null;
+  const calls = [], groups = new Map(), live = cues.filter((x) => x.kind !== 'note'), called = new Set(live.filter((x) => x.kind !== 'timer' && x.group).map((x) => x.group)), linked = []; let was, prev, early = null;
   for (const { c, spot } of [...placeCues(live.filter((x) => x.pre)), ...placeCues(live.filter((x) => !x.pre))]) {
+    if (c.kind === 'timer' && called.has(c.group)) { linked.push(c); continue; }
     if (!c.pre && early == null) { early = calls.length; was = prev = undefined; }
     if (c.kind === 'timer') { calls.push({ kind: 'timer', cues: [c] }); continue; } // a step of its own: it runs, then the next one is up
     const key = c.group && c.kind + c.group;
@@ -99,9 +100,19 @@ export function buildSteps(cues, scenes = []) {
     while (at < i) out.push(calls[at++]);
     out.push({ kind: s.break ? 'break' : 'scene', cues: [{ id: s.id, kind: s.break ? 'break' : 'scene', name: s.name, page: s.page || 0, y: s.y || 0, order: s.order, goto: s.page, to: s.endPage }] });
   }
-  return [...out, ...calls.slice(at)];
+  out.push(...calls.slice(at)); if (!linked.length) return out;
+  // A countdown grouped with cues starts as they are called, wherever it is written.
+  const after = new Map(); for (const c of linked) { const s = groups.get('cue' + c.group) || groups.get('standby' + c.group); after.set(s, [...(after.get(s) || []), { kind: 'timer', cues: [c], linked: s.cues[0] }]); }
+  return out.flatMap((s) => [s, ...(after.get(s) || [])]);
 }
 
+/** Everything that goes with one cue on the same press, countdowns included, or null if it is on its own. */
+export function calledWith(cues, id) {
+  const steps = buildSteps(cues); let i = steps.findIndex((s) => s.cues.some((c) => c.id === id)); if (i < 0) return null;
+  while (steps[i].linked) i--;
+  const all = [...steps[i].cues]; while (steps[++i]?.linked) all.push(...steps[i].cues);
+  return all.length > 1 ? { cues: all } : null;
+}
 /** Scenes and intermissions: steps that mark a place in the show, not cues. */
 export const isPlace = (s) => s.kind === 'scene' || s.kind === 'break';
 /** What the next intermission is called. */

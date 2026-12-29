@@ -31,7 +31,7 @@ export function PrintDialog({ store, onClose }) {
     setBusy('Preparing charts…');
     const urls = new Map(), file = (c) => planOf(store.show, c)?.file;
     for (const f of new Set(charts.map(file).filter(Boolean))) urls.set(f, URL.createObjectURL(await getFile(store.id, f)));
-    await run(html`${charts.map((c, i) => html`<section class="sheet chart-sheet"><header><b>${i + 1}. ${chartName(c, script?.firstPage)}</b><span>${c.scene || ''}</span><em>${title}</em></header><${Stage} store=${store} chart=${c} prev=${charts[i - 1]} planUrl=${urls.get(file(c))} names=${true} />${c.notes && html`<p>${c.notes}</p>`}</section>`)}`, true, [...urls.values()]);
+    await run(html`${charts.map((c, i) => html`<section class="sheet chart-sheet"><header><b>${i + 1}. ${chartName(c, script?.firstPage)}</b><span>${c.scene || ''}</span><em>${title}</em></header><${Stage} store=${store} chart=${c} prev=${charts[i - 1]} planUrl=${urls.get(file(c))} />${c.notes && html`<p>${c.notes}</p>`}</section>`)}`, true, [...urls.values()]);
   });
   const printCues = () => go(async () => {
     const rows = cues.filter((c) => (dept ? c.dept === dept && c.kind !== 'note' : isVisible(c, hidden)));

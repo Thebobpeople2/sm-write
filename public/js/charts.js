@@ -1,7 +1,7 @@
 import { html, useState, useRef, useEffect, useStore, useKeys, Field, NumField, Modal, toast } from './ui.js';
 import { occupants, planOf, freeSpot, ITEM } from './stage.js';
 import { Board, useNotes, snapper } from './board.js';
-import { ActorBox, ActorLook, ActorScale, ColorRow } from './look.js';
+import { ActorBox, ActorLook, ActorScale, NumberScale, ColorRow } from './look.js';
 import { ChartPdf } from './chartpdf.js';
 import { uid, byOrder, between, COLORS, describePos, chartName, typedPage, shownPage, pageRef } from './logic.js';
 
@@ -12,7 +12,7 @@ export function Charts({ store, chartId, setChartId }) {
   const chart = charts.find((c) => c.id === chartId) || charts[0], idx = charts.indexOf(chart), prev = charts[idx - 1];
   const people = store.list('performer').slice().sort(byOrder), pieces = store.list('piece').slice().sort(byOrder);
   const [sel, setSel] = useState(new Set());
-  const [opt, setOpt] = useState({ snap: true, trails: true, names: true, flip: false }), [dialog, setDialog] = useState(null);
+  const [opt, setOpt] = useState({ snap: true, trails: true, flip: false }), [dialog, setDialog] = useState(null);
   const plan = planOf(show, chart), listRef = useRef(), snap = snapper(show, opt.snap);
   // Pages go by the numbers set for the script. Someone who can't see the script isn't told them.
   const script = store.list('script').slice().sort(byOrder).at(-1), first = script?.firstPage || 1, paged = store.sees('script') || store.sees('call'), title = (c) => chartName(c, first);
@@ -31,6 +31,11 @@ export function Charts({ store, chartId, setChartId }) {
     if (!v.trim()) return patch({ page: null, ...(chart.name ? {} : { name: title(chart) }) });
     const page = typedPage(v, first); if (page == null) return toast('Type the page number, such as 12.');
     patch({ page, ...(/^Chart \d+$/.test(chart.name || '') ? { name: null } : {}) });
+  }
+  /** The same chart beside its script page. */
+  function besideScript() {
+    if (!chart.page) return toast('Type the script page for this chart first, on the right.');
+    try { sessionStorage.setItem('pc-block', chart.page); } catch { /* opens at the top */ } location.hash = `/show/${store.id}/script`;
   }
   function reorder(d) {
     const a = charts[idx + d], b = charts[idx + 2 * d];
@@ -83,10 +88,11 @@ export function Charts({ store, chartId, setChartId }) {
         <button aria-label="Previous chart" title="Previous chart ( [ )" disabled=${idx <= 0} onClick=${() => go(-1)}>←</button>
         <button aria-label="Next chart" title="Next chart ( ] )" disabled=${idx < 0 || idx >= charts.length - 1} onClick=${() => go(1)}>→</button>
         <strong class="grow">${chart ? `${idx + 1}. ${title(chart)}` : ''}</strong>
-        ${Toggle('trails', 'Moves', 'Show where each person came from')}${Toggle('names', 'Names', 'Show full names')}${edit && Toggle('snap', 'Snap', 'Snap to the grid while dragging')}${Toggle('flip', 'From stage', 'See it as the performers do, facing the audience')}
+        ${chart && script && store.sees('script') && html`<button onClick=${besideScript}>Show script too</button>`}
+        ${Toggle('trails', 'Moves', 'Show where each person came from')}${edit && Toggle('snap', 'Snap', 'Snap to the grid while dragging')}${Toggle('flip', 'From stage', 'See it as the performers do, facing the audience')}
         ${edit && html`<button disabled=${!chart} aria-pressed=${notes.tool === 'text'} class="text-tool" onClick=${() => notes.setTool(notes.tool ? null : 'text')}>Add text</button><button disabled=${!chart} onClick=${() => setDialog('pdf')}>${plan ? 'Change PDF' : 'Add PDF'}</button><button onClick=${() => setDialog('stage')}>Stage setup</button>`}
       </div>
-      ${chart ? html`<${Board} ...${{ store, chart, edit, sel, setSel, patch, clear, focus }} prev=${opt.trails ? prev : null} flip=${opt.flip} names=${opt.names} snapOn=${opt.snap} glow=${notes.n} onPlace=${notes.place} onOpen=${notes.open}
+      ${chart ? html`<${Board} ...${{ store, chart, edit, sel, setSel, patch, clear, focus }} prev=${opt.trails ? prev : null} flip=${opt.flip} snapOn=${opt.snap} glow=${notes.n} onPlace=${notes.place} onOpen=${notes.open}
           onDrop=${(k, p) => place(k, { x: snap(p.x), y: snap(p.y), ...(k[0] === 's' ? { r: chart[k]?.r || 0 } : {}) })} />
         ${notes.tool ? html`<div class="floating add-bar"><span role="status">Click where the text starts.</span><button onClick=${() => notes.setTool(null)}>Cancel</button></div>` : notes.bar}
         ${edit && active.length > 1 && html`<div class="floating"><span>${active.length} selected</span><button onClick=${() => arrange('row')}>Line up across</button><button onClick=${() => arrange('column')}>Line up in depth</button><button disabled=${active.length < 3} onClick=${() => arrange('space')}>Space evenly</button><button onClick=${() => arrange('mirror')}>Mirror</button><button onClick=${() => clear(active)}>Take off stage</button></div>`}`
@@ -100,7 +106,7 @@ export function Charts({ store, chartId, setChartId }) {
           <${Field} key=${'s' + chart.id} label="Scene or song" value=${chart.scene} disabled=${!edit} onSave=${(scene) => patch({ scene })} />
           <${Field} key=${'o' + chart.id} label="Notes" area value=${chart.notes} disabled=${!edit} onSave=${(notes) => patch({ notes })} />
           ${edit && html`<div class="row"><button disabled=${idx <= 0} onClick=${() => reorder(-1)}>Move earlier</button><button disabled=${idx >= charts.length - 1} onClick=${() => reorder(1)}>Move later</button><button class="danger-text" onClick=${removeChart}>Delete</button></div>`}</section>`}
-        ${edit && html`<section class="group scale"><${ActorScale} store=${store} /></section>`}
+        ${edit && html`<section class="group scale"><${ActorScale} store=${store} /><${NumberScale} store=${store} /></section>`}
         <${Roster} title="Cast" prefix="p:" items=${people} ...${{ chart, edit, place, setSel, sel }} onEdit=${(p) => setDialog({ performer: p })}
           add=${(name) => store.mutate(name.split(/[,\n]/).map((n) => n.trim()).filter(Boolean).map((n, i) => ({ id: uid(), type: 'performer', patch: { name: n, order: (people.at(-1)?.order || 0) + 1 + i, color: COLORS[(people.length + i) % COLORS.length] } })))} hint="Add a name, or several with commas" />
         ${edit && chart && people.some((p) => !chart['p:' + p.id]) && html`<button class="block" onClick=${placeAll}>Put everyone else on stage</button>`}

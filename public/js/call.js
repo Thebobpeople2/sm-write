@@ -49,6 +49,8 @@ export function Call({ store, user, team }) {
   const [detail, setDetail] = useState(null), [ready, setReady] = useState(false), [early, setEarly] = useState(''), { doc, script, error } = useDoc(store, showScript || (!run && !ready)), first = script?.firstPage || 1;
   // A countdown is a step of its own. It belongs to the run, so everyone following sees it.
   const [comparing, setComparing] = useState(false);
+  // Once a show is running, wherever it was started, this screen's own START page is over. Otherwise it would come back when the show ends.
+  useEffect(() => { if (live && !prac) setReady(false); }, [live?.id]);
   const counts = Object.entries(run || {}).filter(([k, v]) => k.startsWith('c:') && v).map(([key, v]) => ({ key, ...v }));
   const mine = prac ? !!run : run && run.device === getClientId() && store.canEdit;
   const pos = run ? nextStep(steps, run.at) : 0, step = steps[pos], log = run ? entries(run) : [];
@@ -74,7 +76,7 @@ export function Call({ store, user, team }) {
   const noCounts = () => Object.fromEntries(counts.map((c) => [c.key, null]));
   const begin = (i, now) => { const c = steps[i].cues[0]; return { ['c:' + uid()]: { label: c.number || 'Wait', from: c.id, ends: now + (c.secs || 0) * 1000 }, ['t:' + now]: { kind: 'timer', id: c.id, label: stepLabel(steps[i], depts), text: c.text || '' } }; };
   /** What follows a step: the end of the show, a countdown that starts by itself, or a call that waits for its press. */
-  const after = (i, now) => (i >= steps.length ? ending(now) : steps[i].kind === 'timer' && steps[i].cues[0].auto !== false ? begin(i, now) : {});
+  const after = (i, now) => (i >= steps.length ? ending(now) : steps[i].kind === 'timer' && (steps[i].linked || steps[i].cues[0].auto !== false) ? begin(i, now) : {});
   function advance() {
     if (!mine || !step || run.breakAt) return;
     const now = Math.max(T(), (log.at(-1)?.at || 0) + 1), end = pos === steps.length - 1;
@@ -204,9 +206,9 @@ function PreShow({ store, steps, depts, cues, first, end, hasScenes, onOpen }) {
 
 /** With `store`, an editor can also move scenes. `from` and `to` show part of the list. */
 function StepList({ steps, depts, pos = -1, from = 0, to = Infinity, times, first, onOpen, listRef, store, ...p }) {
-  const cueAfter = (i) => steps.slice(i).find((s) => !isPlace(s))?.cues[0].id || 'end', shift = (s, before) => store.mutate([{ id: s.cues[0].id, type: 'scene', patch: { before } }]);
+  const cueAfter = (i) => steps.slice(i).find((s) => !isPlace(s) && !s.linked)?.cues[0].id || 'end', shift = (s, before) => store.mutate([{ id: s.cues[0].id, type: 'scene', patch: { before } }]);
   const tools = (s, i) => {
-    const up = steps[i - 1], down = steps[i + 1], name = stepLabel(s, depts);
+    let u = i - 1; while (steps[u]?.linked) u--; const up = steps[u], down = steps[i + 1], name = stepLabel(s, depts);
     if (isPlace(s)) return html`<button class="ghost" aria-label=${`Start ${name} earlier`} disabled=${!up || isPlace(up) || up.cues[0].pre} onClick=${() => shift(s, up.cues[0].id)}>↑</button><button class="ghost" aria-label=${`Start ${name} later`} disabled=${!down || isPlace(down)} onClick=${() => shift(s, cueAfter(i + 2))}>↓</button>`;
     if (!s.cues[0].page) { const swap = (o) => store.mutate([{ id: s.cues[0].id, type: 'cue', patch: { y: o.cues[0].y } }, { id: o.cues[0].id, type: 'cue', patch: { y: s.cues[0].y } }]), can = (o) => o && !isPlace(o) && !o.cues[0].page; return html`<button class="ghost" aria-label=${`Move ${name} up`} disabled=${!can(up)} onClick=${() => swap(up)}>↑</button><button class="ghost" aria-label=${`Move ${name} down`} disabled=${!can(down)} onClick=${() => swap(down)}>↓</button>`; }
     return null;

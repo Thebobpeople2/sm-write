@@ -1,7 +1,7 @@
 // One chart that can be worked on: dragging, picking, zooming and the keys. The Charts tab and the blocking view both use it.
 import { html, useState, useRef, useEffect, useKeys } from './ui.js';
 import { Stage, useFileUrl, occupants, planOf, chartBox, pointOf, ITEM } from './stage.js';
-import { NoteBox, NumberBox, ActorBox } from './look.js';
+import { NoteBox, NumberBox, ActorBox, NumberSteps } from './look.js';
 import { uid } from './logic.js';
 
 export const shift = (p, dx, dy) => ({ ...p, x: Math.round((p.x + dx) * 100) / 100, y: Math.round((p.y + dy) * 100) / 100 });
@@ -9,7 +9,7 @@ export const gridOf = (show) => (show.unit === 'm' ? 0.25 : 0.5);
 export const snapper = (show, on) => { const g = gridOf(show); return (v) => (on ? Math.round(v / g) * g : Math.round(v * 100) / 100); };
 
 /** `patch` changes the chart. `onPlace`, when set, takes the next press on the stage. `onOpen` is a double click. `hold` gives others the way from the screen to the stage. */
-export function Board({ store, chart, prev, edit, sel, setSel, patch, clear, flip, names, snapOn, focus, glow, onPlace, onOpen, hold, onDrop }) {
+export function Board({ store, chart, prev, edit, sel, setSel, patch, clear, flip, snapOn, focus, glow, onPlace, onOpen, hold, onDrop }) {
   const show = store.show, grid = gridOf(show), snap = snapper(show, snapOn), active = [...sel].filter((k) => chart[k]);
   const [drag, setDrag] = useState(null), [box, setBox] = useState(null), last = useRef({}), plan = planOf(show, chart), svg = useRef(), planUrl = useFileUrl(store.id, plan?.file);
   // Zoom: how far in, and which point is in the middle. Null shows everything.
@@ -103,7 +103,7 @@ export function Board({ store, chart, prev, edit, sel, setSel, patch, clear, fli
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); clear(active); }
   });
   return html`<div class="stage-box" onDragOver=${(e) => edit && onDrop && e.preventDefault()} onDrop=${(e) => { e.preventDefault(); const k = e.dataTransfer.getData('text/pc-key'); if (k && edit) onDrop?.(k, toStage(e)); }}>
-      <${Stage} store=${store} chart=${chart} prev=${prev} planUrl=${planUrl} flip=${flip} names=${names} selected=${sel} focus=${focus} moved=${drag?.moved} svgRef=${svg} view=${view} glow=${glow} live=${edit}
+      <${Stage} store=${store} chart=${chart} prev=${prev} planUrl=${planUrl} flip=${flip} selected=${sel} focus=${focus} moved=${drag?.moved} svgRef=${svg} view=${view} glow=${glow} live=${edit}
         tabindex="0" style=${onPlace && edit ? { cursor: 'crosshair' } : {}} onPointerDown=${down} onPointerMove=${move} onPointerUp=${up} onPointerCancel=${(e) => { touches.current.delete(e.pointerId); if (!touches.current.size) pinch.current = null; setDrag(null); setBox(null); setPan(null); }}>
         ${({ X, Y, unit }) => box && html`<rect class="marquee" stroke-width=${0.08 * unit} x=${Math.min(X(box.a.x), X(box.b.x))} y=${Math.min(Y(box.a.y), Y(box.b.y))} width=${Math.abs(box.a.x - box.b.x)} height=${Math.abs(box.a.y - box.b.y)} />`}
       <//></div>
@@ -129,6 +129,6 @@ export function useNotes({ store, chart, patch, clear, sel, setSel }) {
     : kind === 't' ? html`<${NoteBox} ...${{ store, note: was, numbers, next: was.text ? undefined : next }} onDelete=${was.text && (() => clear([box.key]))} onClose=${() => setBox(null)}
       onSave=${(note, look) => { patch({ [box.key]: note }); const l = store.show.noteLook; if (['color', 'size', 'font'].some((k) => l?.[k] !== look[k])) store.mutate([{ id: store.id, type: 'show', patch: { noteLook: look } }], { undo: false }); setSel(new Set([box.key])); }} />`
     : html`<${NumberBox} store=${store} n=${box.key === 'look' ? null : was.n} canLook=${true} onNumber=${(n) => patch({ [box.key]: { ...chart[box.key], n } })} onDelete=${box.key === 'look' ? null : () => clear([box.key])} onClose=${() => setBox(null)} />`;
-  const bar = one && /^[tn]:/.test(one) ? html`<div class="floating sel-bar"><span>${one[0] === 't' ? `Text${chart[one].n ? ` for ${chart[one].n}` : ''}` : `Number ${chart[one].n}`}</span>${edit && html`<button onClick=${() => open(one)}>Edit</button><button onClick=${() => clear([one])}>Delete</button>`}<button aria-label="Deselect" onClick=${() => setSel(new Set())}>✕</button></div>` : null;
+  const bar = one && /^[tn]:/.test(one) ? html`<div class="floating sel-bar"><span>${one[0] === 't' ? `Text${chart[one].n ? ` for ${chart[one].n}` : ''}` : `Number ${chart[one].n}`}</span>${edit && html`${chart[one].n && html`<${NumberSteps} store=${store} />`}<button onClick=${() => open(one)}>Edit</button><button onClick=${() => clear([one])}>Delete</button>`}<button aria-label="Deselect" onClick=${() => setSel(new Set())}>✕</button></div>` : null;
   return { tool, setTool, place: tool ? place : null, open, look: () => setBox({ key: 'look' }), dialog, bar, putNumber, numbers, people, n: one && /^[tn]:/.test(one) ? chart[one].n : null };
 }

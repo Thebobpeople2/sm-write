@@ -105,6 +105,10 @@ test('countdown times are read, and one starts with the GO above it', () => {
   for (const [c, want] of [[{ secs: 20 }, 'WAIT 20 SECONDS'], [{ secs: 80 }, 'WAIT 1 MINUTE AND 20 SECONDS'], [{ secs: 3, number: 'Curtain' }, 'WAIT 3 SECONDS, Curtain']]) { const said = L.cueLabel({ kind: 'timer', ...c }, new Map()); assert.equal(said, want); assert.deepEqual(L.parseTimer(said), { secs: c.secs, label: c.number || '' }); }
   const t = { kind: 'timer', secs: 25 }, cs = [cue('t0', 1, 0.05, t), cue('a', 1, 0.1), cue('t', 1, 0.2, t), cue('m', 1, 0.3, { ...t, auto: false }), cue('b', 1, 0.4)];
   assert.deepEqual(L.buildSteps(cs).map((s) => [s.kind, s.cues[0].id, (s.timers || []).map((x) => x.id).join()]), [['timer', 't0', ''], ['cue', 'a', ''], ['timer', 't', ''], ['timer', 'm', ''], ['cue', 'b', '']]);
+  // Grouped with a cue, a countdown starts as that cue is called, wherever it is written.
+  const g = [cue('w', 1, 0.05, { ...t, group: 'g', auto: false }), cue('a', 1, 0.1), cue('b', 1, 0.4, { group: 'g' }), cue('c', 2, 0.4, { group: 'g' }), cue('d', 2, 0.6), cue('lone', 2, 0.7, { ...t, group: 'gone' })], sc = [{ id: 's', name: 'Two', page: 2, y: 0, order: 1 }];
+  assert.deepEqual(L.buildSteps(g, sc).map((s) => s.cues.map((c) => c.id).join('+') + (s.linked ? ' with ' + s.linked.id : '')), ['a', 'b+c', 'w with b', 's', 'd', 'lone']);
+  assert.deepEqual(['w', 'c'].map((id) => L.calledWith(g, id).cues.map((c) => c.id).join()), ['b,c,w', 'b,c,w']); assert.equal(L.calledWith(g, 'a'), null); assert.equal(L.calledWith(g, 'lone'), null);
   const r = readCues([[{ t: 'LxQ 5', x: 0, y: 0.1, w: 0.1, h: 0.01 }, { t: 'WAIT 25 SECONDS', x: 0, y: 0.3, w: 0.1, h: 0.01 }]]); assert.deepEqual(r.cues.map((c) => [c.kind, c.secs]), [['cue', undefined], ['timer', 25]]);
 });
 test('the cue checker finds slips, and forgets the ones ignored', () => {

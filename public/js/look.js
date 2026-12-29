@@ -46,6 +46,8 @@ export const ActorScale = ({ store }) => html`<${Slider} label="Size of all acto
 
 /** One size for every blocking number, on the script and on the charts, alone or in front of text. */
 export const NumberScale = ({ store, label = 'Size of all number circles' }) => { const l = numLook(store.show); return html`<${Slider} label=${label} value=${l.size} min=${5} max=${36} step=${0.5} words=${(v) => v + ' pt'} onSave=${(size) => store.mutate([{ id: store.id, type: 'show', patch: { numLook: { ...l, size } } }])} />`; };
+/** The same, a step at a time, for the bar that shows when a number is picked. */
+export const NumberSteps = ({ store }) => { const l = numLook(store.show), to = (d) => store.mutate([{ id: store.id, type: 'show', patch: { numLook: { ...l, size: Math.min(36, Math.max(5, l.size + d)) } } }]); return html`<span class="steps" role="group" aria-label="Size of all number circles"><small>Circles</small><button aria-label="Smaller number circles" title="Makes every number smaller" disabled=${l.size <= 5} onClick=${() => to(-1)}>−</button><button aria-label="Bigger number circles" title="Makes every number bigger" disabled=${l.size >= 36} onClick=${() => to(1)}>+</button></span>`; };
 /** How the number bubbles look, on the script and the charts, for the whole show. */
 export function NumberLook({ store }) {
   const l = numLook(store.show), save = (p) => store.mutate([{ id: store.id, type: 'show', patch: { numLook: { ...l, ...p } } }]);
@@ -71,6 +73,7 @@ export function NoteBox({ store, note, numbers, next, onSave, onDelete, onClose 
     <div class="quick" role="group" aria-label=${numbers.length ? 'Numbers on this page' : 'Numbers'}>${quick.map((n) => html`<button type="button" aria-pressed=${String(f.n) === String(n)} onClick=${() => set({ n: String(f.n) === String(n) ? '' : String(n) })}>${n}</button>`)}</div>
     <label class="field"><span>Text</span><textarea rows="3" autofocus maxlength="2000" value=${f.text} style=${{ fontFamily: f.font }} onInput=${(e) => set({ text: e.target.value })}></textarea></label>
     <${FontPick} value=${f.font} onPick=${(font) => set({ font })} /><${Slider} label="Size" value=${f.size} min=${5} max=${60} step=${0.5} words=${(v) => v + ' pt'} onSave=${(size) => set({ size })} />
+    ${String(f.n ?? '').trim() && html`<${NumberScale} store=${store} />`}
     <${ColorRow} label="Colour" value=${f.color} colors=${colors} onPick=${(color) => set({ color })} />
     <p class="hint">New text starts with the font, size and colour you used last, on every chart in the show.</p>
     <footer>${onDelete && html`<button type="button" class="danger-text" onClick=${() => { onDelete(); onClose(); }}>Delete</button>`}<button class="primary" disabled=${!f.text.trim()}>${note?.text ? 'Save' : 'Add'}</button></footer></form><//>`;
