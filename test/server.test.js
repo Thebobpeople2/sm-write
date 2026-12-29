@@ -402,6 +402,11 @@ test('notifications go to the right people, and only while they are signed in', 
   pushes.length = 0; assert.deepEqual((await owner('POST', '/admin/ping', { to: boId, body: 'Hello' })).body, { sent: 1, failed: 0, off: 0 }); assert.deepEqual(pushes.map((p) => [p.to, p.body]), [['bo', 'Hello']]);
   pushes.length = 0; assert.equal((await owner('POST', '/admin/ping', { to: 'all' })).body.sent, 3); assert.deepEqual(pushes.map((p) => p.to).sort(), ['amy', 'bo', 'own']);
   const seen = (await owner('GET', '/admin')).body; assert.equal(seen.users.find((u) => u.id === boId).devices, 1); assert.match(seen.log[0].what, /test ping to everyone/);
+  // A quick message reaches everyone on the show, even with show chats off, and names who it couldn't reach.
+  await owner('POST', '/push', at('own')); const cy = await mk('cy'), q = (c, id, body) => c('POST', '/shows/pn/quick', { id, body }); pushes.length = 0;
+  assert.equal((await q(bo, 'qk0', 'Places')).status, 403); assert.equal((await q(owner, 'qk0', ' ')).status, 400);
+  assert.deepEqual((await q(owner, 'qk1', 'Places')).body, { reached: 2, missed: ['cy'] }); assert.deepEqual(pushes.map((p) => p.to).sort(), ['amy', 'bo']); assert.equal(pushes[0].o.TTL, 900); assert.equal(pushes[0].title, 'Push Show'); assert.equal(pushes[0].body, 'Places');
+  assert.equal((await q(owner, 'qk1', 'Places')).body.reached, 0); assert.equal(pushes.length, 2); assert.equal((await cy[0]('GET', '/chat/messages?channel=show:pn')).body.messages.at(-1).body, 'Places');
   await bo('POST', '/push/off', at('own')); assert.deepEqual(await say(bo, dm, 'still'), ['own']); // someone else's stays
   await owner('PUT', `/admin/users/${boId}`, { suspended: true }); assert.deepEqual(await say(owner, dm, 'held'), []); await owner('PUT', `/admin/users/${boId}`, { suspended: false }); assert.deepEqual(await say(owner, dm, 'back'), ['bo']);
   await bo('POST', '/logout'); assert.deepEqual(await say(owner, dm, 'out'), []);

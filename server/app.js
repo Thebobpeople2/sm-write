@@ -364,6 +364,17 @@ export function createApp(db, { sendPush } = {}) {
     res.json({ ok: true });
     if (added.length) announce(req, channel, body).catch((e) => console.error('Notifications failed:', e.message));
   });
+  /** One press tells everyone on the show, whatever they chose about show chats. It is of no use late, so it isn't delivered after 15 minutes. */
+  api.post('/shows/:id/quick', member('call', 2), async (req, res) => {
+    const { id } = req.body || {}, body = text(req.body?.body, 180), showId = req.params.id, channel = 'show:' + showId; need(ID.test(id || '') && body, 400, 'Write a message first.');
+    throttle('quick|' + req.user.id, 40);
+    if (!(await db.q('insert into messages (id,channel,user_id,body) values ($1,$2,$3,$4) on conflict (id) do nothing returning id', [id, channel, req.user.id, body])).length) return res.json({ reached: 0, missed: [] });
+    const to = (await everyone(db.q, showId)).filter((m) => m.id !== req.user.id && Object.values(m.can).some(Boolean)), [show] = await db.q('select title from shows where id=$1', [showId]);
+    const tell = (ids, url) => push.tell(siteUrl(req), ids, { title: show.title, body, url, tag: 'quick:' + showId }, { direct: true, ttl: 900 });
+    const sent = await Promise.all([tell(to.filter((m) => m.can.chat).map((m) => m.id), '/#/chat/' + encodeURIComponent(channel)), tell(to.filter((m) => !m.can.chat).map((m) => m.id), '/#/show/' + showId)]), got = sent.flatMap((s) => s.who);
+    const missed = await db.q('select name from users where id = any($1::text[]) and not suspended order by name', [to.map((m) => m.id).filter((u) => !got.includes(u))]);
+    res.json({ reached: got.length, missed: missed.map((u) => u.name) });
+  });
   api.delete('/chat/messages/:mid', auth, async (req, res) => {
     const rows = await db.q("update messages set deleted=true, body='' where id=$1 and user_id=$2 returning id", [req.params.mid, req.user.id]);
     need(rows.length, 404, 'You can only delete your own messages.');
@@ -463,7 +474,7 @@ export function createApp(db, { sendPush } = {}) {
     const to = String(req.body?.to || ''), all = to === 'all', body = text(req.body?.body, 180) || 'This is a test. Notifications are working.', who = all ? null : await person(db.q, to);
     throttle('ping|' + req.user.id, 30);
     const ids = all ? (await db.q('select distinct user_id id from push_subs')).map((r) => r.id) : [who.id];
-    const out = await push.tell(siteUrl(req), ids, { title: 'SM Write test', body, url: '/#/', tag: 'ping' }, { direct: true });
+    const { who: _, ...out } = await push.tell(siteUrl(req), ids, { title: 'SM Write test', body, url: '/#/', tag: 'ping' }, { direct: true });
     await note(req, `Sent a test ping to ${all ? 'everyone with notifications on' : who.name}`); res.json(out);
   });
   api.put('/admin/signup', admin, async (req, res) => { const on = req.body?.on === true; await setSetting('signup', on ? 'on' : 'off'); await note(req, on ? 'Let anyone create an account' : 'Made new accounts invite only'); res.json({ ok: true }); });
