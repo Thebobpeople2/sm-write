@@ -34,6 +34,7 @@ export function AdminPage({ user, go, at }) {
     ${(tab === 'people' || tab === 'shows') && !listing.length && html`<p class="hint">Nothing matches.</p>`}
     ${tab === 'roles' && html`<${Templates} />`}
     ${tab === 'site' && html`<section><h2>Notice</h2><${Field} label="Shown to everyone above their shows. Leave it empty to show nothing." area maxlength="400" value=${d.notice} onSave=${(v) => act(() => api('PUT', '/admin/notice', { text: v }), v.trim() ? 'Notice posted.' : 'Notice taken down.')} /></section>
+      <${Ping} users=${d.users} me=${user.id} load=${load} />
       <section><h2>New accounts</h2><label class="check"><input type="checkbox" checked=${d.signup} onChange=${(e) => act(() => api('PUT', '/admin/signup', { on: e.target.checked }), e.target.checked ? 'Anyone can create an account.' : 'New accounts now need an invite link.')} />Let anyone create an account without an invite link</label></section>
       <section><h2>Storage</h2><p>${mb(d.size)} used, of which ${mb(d.shows.reduce((n, s) => n + s.bytes, 0))} is scripts and files. Your database plan sets the limit.</p></section>
       <section><h2>History</h2>${d.log.length ? html`<ul class="log">${d.log.map((l) => html`<li key=${l.seq}><span>${l.what}</span><small>${l.who}, ${new Date(l.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</small></li>`)}</ul>` : html`<p class="hint">What admins change is listed here.</p>`}</section>`}
@@ -54,6 +55,26 @@ const Members = ({ rows, act, me, roles }) => (rows.length ? html`<div class="li
 function Add({ label, options, add, rolesFor }) {
   const [id, setId] = useState(''), [role, setRole] = useState('none'), roles = rolesFor(id), known = role === 'owner' || roleChoices(roles).some(([v]) => v === role) ? role : 'none';
   return options.length > 0 && html`<form class="give" onSubmit=${async (e) => { e.preventDefault(); if (id && await add(id, known)) setId(''); }}><select aria-label=${label} value=${id} onChange=${(e) => setId(e.target.value)}><option value="">${label}…</option>${options.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select><select aria-label="Role to give" value=${known} onChange=${(e) => setRole(e.target.value)}><${Levels} roles=${roles} /></select><button disabled=${!id}>Add</button></form>`;
+}
+
+/** A test notification, and what became of it. */
+function Ping({ users, me, load }) {
+  const ready = users.filter((u) => u.devices), off = users.filter((u) => !u.devices && !u.suspended), [to, setTo] = useState(me), [body, setBody] = useState(''), [busy, setBusy] = useState(false), [said, setSaid] = useState('');
+  const who = users.find((u) => u.id === to), none = to !== 'all' && !who?.devices, label = (u) => (u.id === me ? 'Me' : u.name) + (u.devices ? ` (${num(u.devices, 'device')})` : ' (notifications off)');
+  async function send(e) {
+    e.preventDefault(); setBusy(true); setSaid('');
+    try {
+      const r = await api('POST', '/admin/ping', { to, body });
+      setSaid([r.sent && `Sent to ${num(r.sent, 'device')}. It should pop up in a few seconds.`, r.off && `${num(r.off, 'device')} had turned notifications off.`, r.failed && `${num(r.failed, 'device')} couldn't be reached. Try again in a minute.`].filter(Boolean).join(' ') || 'Nobody got it: notifications are off.'); await load();
+    } catch (x) { setSaid(x.message); }
+    setBusy(false);
+  }
+  return html`<section class="ping"><h2>Test ping</h2><p class="hint">Sends a notification to phones and computers, to check that they get them.</p><form onSubmit=${send}>
+    <label class="field"><span>Send to</span><select value=${to} onChange=${(e) => { setTo(e.target.value); setSaid(''); }}>${users.filter((u) => u.id === me).concat(users.filter((u) => u.id !== me && !u.suspended)).map((u) => html`<option value=${u.id}>${label(u)}</option>`)}<option value="all">Everyone with notifications on (${num(ready.length, 'person')})</option></select></label>
+    <label class="field"><span>Message, if you want your own</span><input maxlength="180" placeholder="This is a test. Notifications are working." value=${body} onInput=${(e) => setBody(e.target.value)} /></label>
+    ${none && html`<p class="hint">${to === me ? html`Notifications are off for you. <a href="#/me/notifications">Turn them on</a> on the phone or computer you want to test.` : `${who?.name} hasn't turned notifications on. They do that on their own device, from their profile.`}</p>`}
+    <button class="primary" disabled=${busy || none || (to === 'all' && !ready.length)}>Send test ping</button>${said && html`<p role="status">${said}</p>`}</form>
+    ${off.length > 0 && html`<details><summary>${num(off.length, 'person')} without notifications</summary><p class="hint">${off.map((u) => u.name).join(', ')}</p></details>`}</section>`;
 }
 
 /** Roles that every show can bring in from its Team page. */

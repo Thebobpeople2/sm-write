@@ -458,6 +458,14 @@ export function createApp(db, { sendPush } = {}) {
     const v = text(req.body?.text, 400); await db.q("insert into site_settings values ('notice',$1) on conflict (key) do update set value=excluded.value", [v]);
     await note(req, v ? `Set the notice: ${v}` : 'Took down the notice'); res.json({ ok: true });
   });
+  /** A test notification to one person, or to everyone who has them on. */
+  api.post('/admin/ping', admin, async (req, res) => {
+    const to = String(req.body?.to || ''), all = to === 'all', body = text(req.body?.body, 180) || 'This is a test. Notifications are working.', who = all ? null : await person(db.q, to);
+    throttle('ping|' + req.user.id, 30);
+    const ids = all ? (await db.q('select distinct user_id id from push_subs')).map((r) => r.id) : [who.id];
+    const out = await push.tell(siteUrl(req), ids, { title: 'SM Write test', body, url: '/#/', tag: 'ping' }, { direct: true });
+    await note(req, `Sent a test ping to ${all ? 'everyone with notifications on' : who.name}`); res.json(out);
+  });
   api.put('/admin/signup', admin, async (req, res) => { const on = req.body?.on === true; await setSetting('signup', on ? 'on' : 'off'); await note(req, on ? 'Let anyone create an account' : 'Made new accounts invite only'); res.json({ ok: true }); });
   /* Role templates: roles any show can bring in instead of typing them again. */
   api.get('/role-templates', auth, async (req, res) => { res.json({ roles: (await db.q('select id, name, access, can from role_templates order by name')).map((r) => ({ ...r, can: canOf(r) })) }); });
@@ -478,8 +486,8 @@ export function createApp(db, { sendPush } = {}) {
       await db.q('select seq, at, who, what from admin_log order by seq desc limit 100'),
       await db.q('select pg_database_size(current_database())::float8 size'),
       await db.q("select value from site_settings where key='notice'")];
-    const top = await siteOwner();
-    for (const u of users) { u.appeal = u.suspended ? await appealOf(db.q, u) : null; delete u.suspended_at; }
+    const top = await siteOwner(), heard = new Map((await db.q('select p.user_id id, count(*)::int n from push_subs p join sessions s on s.token_hash=p.session_hash where s.expires_at > now() group by 1')).map((r) => [r.id, r.n]));
+    for (const u of users) { u.devices = u.suspended ? 0 : heard.get(u.id) || 0; u.appeal = u.suspended ? await appealOf(db.q, u) : null; delete u.suspended_at; }
     res.json({ users: users.map((u) => ({ ...u, isOwner: u.id === top })), shows, members, roles: await db.q('select id, show_id "showId", name from show_roles order by name'), log, size, notice: notice || '', signup: await signupOpen() });
   });
   api.put('/admin/users/:uid', admin, async (req, res) => {

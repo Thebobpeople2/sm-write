@@ -397,10 +397,16 @@ test('notifications go to the right people, and only while they are signed in', 
   const dm = 'dm:' + [me, boId].sort().join(':'); assert.deepEqual(await say(owner, dm, 'x'.repeat(400)), ['bo']); assert.equal(pushes[0].title, 'olive'); assert.equal(pushes[0].body.length, 180); assert.deepEqual(await say(bo, dm, 'hi'), ['own']);
   await amy('GET', '/chat/messages?channel=show:pn'); assert.deepEqual(await say(owner, 'show:pn', 'seen on screen'), []); // it is open in front of them
   pushes.length = 0; await bo('POST', '/push/test'); assert.deepEqual(pushes.map((p) => p.to), ['bo']);
+  // An admin's test ping: to one person or everyone, saying what became of it.
+  assert.equal((await bo('POST', '/admin/ping', { to: 'all' })).status, 403); assert.equal((await owner('POST', '/admin/ping', { to: 'nobody' })).status, 404);
+  pushes.length = 0; assert.deepEqual((await owner('POST', '/admin/ping', { to: boId, body: 'Hello' })).body, { sent: 1, failed: 0, off: 0 }); assert.deepEqual(pushes.map((p) => [p.to, p.body]), [['bo', 'Hello']]);
+  pushes.length = 0; assert.equal((await owner('POST', '/admin/ping', { to: 'all' })).body.sent, 3); assert.deepEqual(pushes.map((p) => p.to).sort(), ['amy', 'bo', 'own']);
+  const seen = (await owner('GET', '/admin')).body; assert.equal(seen.users.find((u) => u.id === boId).devices, 1); assert.match(seen.log[0].what, /test ping to everyone/);
   await bo('POST', '/push/off', at('own')); assert.deepEqual(await say(bo, dm, 'still'), ['own']); // someone else's stays
   await owner('PUT', `/admin/users/${boId}`, { suspended: true }); assert.deepEqual(await say(owner, dm, 'held'), []); await owner('PUT', `/admin/users/${boId}`, { suspended: false }); assert.deepEqual(await say(owner, dm, 'back'), ['bo']);
   await bo('POST', '/logout'); assert.deepEqual(await say(owner, dm, 'out'), []);
   await amy('POST', '/push', at('gone')); await say(owner, 'show:pn', 'a'); assert.equal((await db.q('select 1 from push_subs where user_id=$1', [amyId])).length, 0 + (await db.q("select 1 from push_subs where endpoint like '%/gone'")).length);
+  await amy('POST', '/push', at('gone')); assert.deepEqual((await owner('POST', '/admin/ping', { to: amyId })).body, { sent: 0, failed: 0, off: 1 });
   await owner('DELETE', '/shows/pn'); await owner('POST', '/push/off', at('own'));
 });
 
