@@ -238,3 +238,5 @@ a{-webkit-user-drag:none}.bar nav a,.tabs a{user-select:none;-webkit-user-select
 .script{position:relative}.blocking.solo .script-main{position:absolute;inset:0;visibility:hidden}.blocking.solo .block-pane{grid-column:2/-1;border-left:0}.block-pane .toolbar .seg{flex:none}.block-pane .toolbar .seg button{white-space:nowrap}
 .steps{display:inline-flex;align-items:center;gap:2px}.steps small{margin-right:4px}.floating .steps button{background:none;border-color:#ffffff40;color:inherit;min-width:34px}
 @media(min-width:761px){.block-pane .sel-bar{bottom:62px}}
+.level{position:relative;flex:1;min-height:0;overflow:auto;scrollbar-width:none}.level::-webkit-scrollbar{display:none}.level-in{position:relative;overflow:hidden}.level-page{position:absolute;left:0;right:0;margin:0 auto;display:flex}.level .stage-box{padding:0;height:auto;width:100%}.level .stage{touch-action:pan-x pan-y}.level .stage [data-key],.level .stage [data-grip]{touch-action:none}.level .beside{cursor:pointer}
+.level .stage{overflow:visible}

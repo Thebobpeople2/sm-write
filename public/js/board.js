@@ -8,16 +8,19 @@ export const shift = (p, dx, dy) => ({ ...p, x: Math.round((p.x + dx) * 100) / 1
 export const gridOf = (show) => (show.unit === 'm' ? 0.25 : 0.5);
 export const snapper = (show, on) => { const g = gridOf(show); return (v) => (on ? Math.round(v / g) * g : Math.round(v * 100) / 100); };
 
-/** `patch` changes the chart. `onPlace`, when set, takes the next press on the stage. `onOpen` is a double click. `hold` gives others the way from the screen to the stage. */
-export function Board({ store, chart, prev, edit, sel, setSel, patch, clear, flip, snapOn, focus, glow, onPlace, onOpen, hold, onDrop }) {
+/** `both`: it zooms the script and the chart together. */
+export const Zoomer = ({ k, least, by, all, both }) => html`<div class="zoomer" role="group" aria-label="Zoom"><button aria-label="Zoom out of the chart" title=${both ? 'Makes the script and the chart smaller ( - )' : 'Zoom out ( - )'} disabled=${k <= least} onClick=${() => by(1 / 1.3)}>−</button><button aria-label=${both ? 'Fit the width' : 'Show all of it'} title=${both ? 'Fit the width ( 0 )' : 'Show all of it ( 0 )'} onClick=${all}>${Math.round(k * 100)}%</button><button aria-label="Zoom in on the chart" title=${both ? 'Makes the script and the chart bigger ( + )' : 'Zoom in ( + ). Ctrl and scroll zooms too. Zoomed in, drag the background to move around, or Shift-drag to select.'} onClick=${() => by(1.3)}>+</button></div>`;
+
+/** `patch` changes the chart. `onPlace`, when set, takes the next press on the stage. `onOpen` is a double click. `zoom` is someone else's zoom to use: the chart then keeps its place and the page around it scrolls. `hold` gives others the way from the screen to the stage. */
+export function Board({ store, chart, prev, edit, sel, setSel, patch, clear, flip, snapOn, focus, glow, onPlace, onOpen, hold, onDrop, zoom }) {
   const show = store.show, grid = gridOf(show), snap = snapper(show, snapOn), active = [...sel].filter((k) => chart[k]);
   const [drag, setDrag] = useState(null), [box, setBox] = useState(null), last = useRef({}), plan = planOf(show, chart), svg = useRef(), planUrl = useFileUrl(store.id, plan?.file);
   // Zoom: how far in, and which point is in the middle. Null shows everything.
-  const [view, setViewRaw] = useState(null), [pan, setPan] = useState(null), touches = useRef(new Map()), pinch = useRef(null), base = chartBox(show, chart, flip), latest = useRef(); latest.current = { view, base };
+  const [view, setViewRaw] = useState(null), [pan, setPan] = useState(null), touches = useRef(new Map()), pinch = useRef(null), base = chartBox(show, chart, flip), latest = useRef(); latest.current = { view, base, zoom };
   function setView(v) { const [x, y, w, h] = latest.current.base, c = (n, a, b) => Math.min(b, Math.max(a, n)); setViewRaw(latest.current.view = !v || v.k <= 1.01 ? null : { k: Math.min(12, v.k), x: c(v.x, x, x + w), y: c(v.y, y, y + h) }); }
   const mid = () => latest.current.view || { k: 1, x: base[0] + base[2] / 2, y: base[1] + base[3] / 2 };
   const under = (cx, cy) => new DOMPoint(cx, cy).matrixTransform(svg.current.getScreenCTM().inverse());
-  function zoomBy(f, at) { const { base: [x, y, w, h], view: now } = latest.current, v = now || { k: 1, x: x + w / 2, y: y + h / 2 }, k = Math.min(12, Math.max(1, v.k * f)), p = at || v; setView({ k, x: p.x + (v.x - p.x) * v.k / k, y: p.y + (v.y - p.y) * v.k / k }); }
+  function zoomBy(f, at) { if (latest.current.zoom) return latest.current.zoom.by(f); const { base: [x, y, w, h], view: now } = latest.current, v = now || { k: 1, x: x + w / 2, y: y + h / 2 }, k = Math.min(12, Math.max(1, v.k * f)), p = at || v; setView({ k, x: p.x + (v.x - p.x) * v.k / k, y: p.y + (v.y - p.y) * v.k / k }); }
   useEffect(() => { setView(null); }, [plan?.file, plan?.page, flip]);
   useEffect(() => {
     const el = svg.current; if (!el) return;
@@ -36,7 +39,7 @@ export function Board({ store, chart, prev, edit, sel, setSel, patch, clear, fli
     if (e.button) return;
     if (e.pointerType === 'touch') {
       touches.current.set(e.pointerId, e); svg.current.setPointerCapture(e.pointerId);
-      if (touches.current.size === 2) { const [a, b] = touches.current.values(); setDrag(null); setBox(null); setPan(null); pinch.current = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), v: mid(), at: under((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2) }; }
+      if (touches.current.size === 2 && !zoom) { const [a, b] = touches.current.values(); setDrag(null); setBox(null); setPan(null); pinch.current = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), v: mid(), at: under((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2) }; }
       if (touches.current.size > 1) return;
     }
     const grip = edit && e.target.dataset.grip, key = e.target.closest('[data-key]')?.dataset.key, start = toStage(e);
@@ -95,7 +98,7 @@ export function Board({ store, chart, prev, edit, sel, setSel, patch, clear, fli
     }
     if (e.key === '+' || e.key === '=') return zoomBy(1.3);
     if (e.key === '-') return zoomBy(1 / 1.3);
-    if (e.key === '0') return setView(null);
+    if (e.key === '0') return zoom ? zoom.by(0) : setView(null);
     if (e.key === 'Escape') return setSel(new Set());
     if (!edit || !active.length) return;
     const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key], fine = active.every((k) => /^[nt]:/.test(k)), f = (fine ? pointOf(show, chart) * 2 : grid) * (flip ? -1 : 1);
@@ -107,7 +110,7 @@ export function Board({ store, chart, prev, edit, sel, setSel, patch, clear, fli
         tabindex="0" style=${onPlace && edit ? { cursor: 'crosshair' } : {}} onPointerDown=${down} onPointerMove=${move} onPointerUp=${up} onPointerCancel=${(e) => { touches.current.delete(e.pointerId); if (!touches.current.size) pinch.current = null; setDrag(null); setBox(null); setPan(null); }}>
         ${({ X, Y, unit }) => box && html`<rect class="marquee" stroke-width=${0.08 * unit} x=${Math.min(X(box.a.x), X(box.b.x))} y=${Math.min(Y(box.a.y), Y(box.b.y))} width=${Math.abs(box.a.x - box.b.x)} height=${Math.abs(box.a.y - box.b.y)} />`}
       <//></div>
-    <div class="zoomer" role="group" aria-label="Zoom"><button aria-label="Zoom out of the chart" title="Zoom out ( - )" disabled=${!view} onClick=${() => zoomBy(1 / 1.3)}>−</button><button aria-label="Show all of it" title="Show all of it ( 0 )" onClick=${() => setView(null)}>${Math.round((view?.k || 1) * 100)}%</button><button aria-label="Zoom in on the chart" title="Zoom in ( + ). Ctrl and scroll zooms too. Zoomed in, drag the background to move around, or Shift-drag to select." onClick=${() => zoomBy(1.3)}>+</button></div>`;
+    ${!zoom && html`<${Zoomer} k=${view?.k || 1} least=${1} by=${zoomBy} all=${() => setView(null)} />`}`;
 }
 
 /** Adding and changing text, numbers and people's looks on one chart: the tool in hand, the bar for what is picked, and the boxes that open. */

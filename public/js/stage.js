@@ -6,12 +6,16 @@ import { textWidth, Bubble } from './overlay.js';
 import { actorLook } from './look.js';
 
 export const APRON = 4;
+const urls = new Map();
 export function useFileUrl(showId, fileId) {
-  const [url, set] = useState(null);
+  const [url, set] = useState(() => urls.get(fileId)?.url || null);
   useEffect(() => {
-    let u, live = true;
-    if (fileId) getFile(showId, fileId).then((b) => { if (live) set(u = URL.createObjectURL(b)); }).catch(() => {});
-    return () => { live = false; set(null); if (u) URL.revokeObjectURL(u); };
+    if (!fileId) return set(null);
+    let live = true, it = urls.get(fileId); if (!it) urls.set(fileId, it = { n: 0, url: null });
+    it.n++; clearTimeout(it.gone); it.got ||= getFile(showId, fileId).then((b) => (it.url = URL.createObjectURL(b))); set(it.url);
+    it.got.then((u) => { if (live) set(u); }).catch(() => { if (urls.get(fileId) === it) urls.delete(fileId); });
+    // Kept a moment, so the same page drawn again as the script scrolls doesn't blink.
+    return () => { live = false; if (!--it.n) it.gone = setTimeout(() => { if (urls.get(fileId) === it) urls.delete(fileId); if (it.url) URL.revokeObjectURL(it.url); }, 3000); };
   }, [fileId]);
   return url;
 }
