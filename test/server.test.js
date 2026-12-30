@@ -385,13 +385,26 @@ test('the show details link gives the times and scene names, and nothing else', 
   assert.equal((await editor('POST', S + '/share', { on: true, kind: 'details' })).status, 404); assert.equal((await stranger('GET', '/public-details/null')).status, 404);
   const { token } = (await owner('POST', S + '/share', { on: true, kind: 'details' })).body, P = '/public-details/' + token, get = async () => (await stranger('GET', P)).body; assert.equal((await owner('GET', S + '/share')).body.details, token);
   const idle = await get(); assert.deepEqual([idle.title, idle.on], ['Boards', null]); assert.ok(Math.abs(idle.now - Date.now()) < 5000);
-  await s(['r1', 'run', { startedAt: t, notes: 'HUSH4', by: 'HUSH5', device: 'HUSH6', at: { id: 'a', kind: 'scene', i: 0 }, ['t:' + (t + 5000)]: { kind: 'scene', id: 'a', label: 'One' } }]);
-  const d = await get(); assert.deepEqual(d.on, { startedAt: t, state: 'scene', act: null, name: 'One', from: t + 5000, held: null, next: { name: 'Two', kind: 'scene' }, usual: 300e3 }); assert.ok(!JSON.stringify(d).includes('HUSH'));
+  await s(['r1', 'run', { startedAt: t, notes: 'HUSH4', by: 'Olive', device: 'HUSH6', at: { id: 'a', kind: 'scene', i: 0 }, ['t:' + (t + 5000)]: { kind: 'scene', id: 'a', label: 'One' } }]);
+  const d = await get(); assert.deepEqual(d.on, { startedAt: t, by: 'Olive', state: 'scene', title: 'Scene 1', name: 'One', from: t + 5000, held: null, back: null, next: { title: 'Scene 2', name: 'Two', kind: 'scene' }, usual: 300e3 }); assert.ok(!JSON.stringify(d).includes('HUSH'));
   await s(['b', 'scene', { name: 'Two again' }], ['sd', 'show', { title: 'New name' }]); assert.deepEqual([(await get()).on.next.name, (await get()).title], ['Two again', 'New name'], 'a change is seen at once');
   await s(['r1', 'run', { endedAt: Date.now() }]); assert.equal((await get()).on, null);
   assert.equal((await stranger('GET', '/public/' + token)).status, 404); assert.equal((await stranger('GET', '/public-script/' + token)).status, 404);
   const next = (await owner('POST', S + '/share', { on: true, kind: 'details' })).body.token; assert.equal((await stranger('GET', P)).status, 404); assert.equal((await stranger('GET', '/public-details/' + next)).status, 200);
   await owner('DELETE', S); assert.equal((await stranger('GET', '/public-details/' + next)).status, 404, 'gone with the show');
+});
+
+test('the Stage Manager is told when a break is nearly over', async () => {
+  await owner('POST', '/shows', { id: 'bk', title: 'Break Show' }); const S = '/shows/bk', rem = app.locals.reminders; let n = 0;
+  const run = async (patch, x) => { assert.ok(!(await owner('POST', S + '/sync', { clientId: 'BK', since: 0, ops: [{ seq: ++n, id: 'r', type: 'run', patch, ...x }] })).body.rejected); await new Promise((ok) => setTimeout(ok, 120)); };
+  await owner('POST', '/push', { endpoint: 'https://fcm.googleapis.com/fcm/send/smbreak', keys: { p256dh: 'B'.repeat(87), auth: 'a'.repeat(22) } });
+  const t = Date.now(), len = (m) => ({ breakMins: m, breakEnds: t + m * 60e3, breakBack: '3:30 PM', breakName: 'Intermission' }), said = () => pushes.splice(0).filter((p) => p.to === 'smbreak').map((p) => [p.title, p.body]), at = async (m, s = 1) => { await rem.sweep(t + m * 60e3 + s * 1000); return said(); }, left = (m, back = '3:30 PM') => [['olive', `Intermission ends in ${m} minutes. Places at ${back}.\nBreak Show`]];
+  pushes.length = 0; await run({ startedAt: t, breakAt: t }); assert.deepEqual(await at(5), [], 'no length yet');
+  await run(len(15)); assert.deepEqual(await at(0), [], 'not 15 for a break of 15'); assert.deepEqual(await at(4), []); assert.deepEqual(await at(5), left(10)); assert.deepEqual(await at(5, 5), [], 'once'); assert.deepEqual(await at(10), left(5)); assert.deepEqual(await at(13), left(2)); assert.deepEqual(await at(15), []);
+  await run({ ...len(20), breakBack: '3:35 PM' }); assert.deepEqual(await at(5), left(15, '3:35 PM'), 'made longer'); assert.deepEqual(await at(12), [], 'too late to say'); assert.deepEqual(await at(15), left(5, '3:35 PM'));
+  await run({ breakAt: null, breakMins: null, breakEnds: null }); assert.deepEqual(await at(18), [], 'ended early');
+  await run({ breakAt: t, ...len(30) }); await run({}, { deleted: true }); assert.deepEqual(await at(15), []);
+  await owner('POST', '/push/off', { endpoint: 'https://fcm.googleapis.com/fcm/send/smbreak' }); await owner('DELETE', S);
 });
 
 test('the script link gives the script and nothing else', async () => {

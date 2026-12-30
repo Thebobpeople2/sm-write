@@ -8,6 +8,7 @@ import { Scenes } from './scenes.js';
 import { CompareRuns } from './compare.js';
 import { QuickMessage } from './quick.js';
 import { Together } from './together.js';
+import { BreakTime, NO_LENGTH } from './breaktime.js';
 import { ListPeek } from './checklist.js';
 import { PracticeSetup, PracticeResult, Recording } from './practice.js';
 import { checkCues } from './checkcues.js';
@@ -83,7 +84,7 @@ export function Call({ store, user, team }) {
     if (step.kind === 'timer' && !cnt) return save(begin(pos, now));
     if (step.kind === 'break') { // intermission: the break starts here, and what follows waits for Resume. Practice goes straight on.
       if (prac) return save({ at: place(pos), ...after(pos + 1, now) });
-      return save({ ...noCounts(), at: place(pos), breakAt: now, ['t:' + now]: { kind: 'event', event: 'break', id: step.cues[0].id, label: `${step.cues[0].name} started (${clock(now - (run.actAt || run.startedAt))} since the last start)` } });
+      return save({ ...noCounts(), ...NO_LENGTH, at: place(pos), breakAt: now, ['t:' + now]: { kind: 'event', event: 'break', id: step.cues[0].id, label: `${step.cues[0].name} started (${clock(now - (run.actAt || run.startedAt))} since the last start)` } });
     }
     if (end && !prac) setAutoEnded(run.id);
     if (step.kind === 'timer') return save({ ...noCounts(), at: place(pos), ...after(pos + 1, now) }); // run out, or skipped
@@ -104,8 +105,8 @@ export function Call({ store, user, team }) {
     if (!run.breakAt && step?.kind === 'break') return advance(); // the next call is intermission, so this is it
     const back = run.breakAt && steps[pos - 1]?.kind === 'break' && log.findLast((e) => e.event === 'break')?.id === steps[pos - 1].cues[0].id;
     if (back && pos >= steps.length) setAutoEnded(run.id);
-    if (run.breakAt) save({ breakAt: null, actAt: now, ...Object.fromEntries(counts.map(({ key, ...c }) => [key, { ...c, ends: c.ends + now - run.breakAt }])), ['t:' + now]: { kind: 'event', event: 'resume', label: `${back ? `${steps[pos - 1].cues[0].name} ended` : 'Resumed'} after ${clock(now - run.breakAt)}` }, ...(back ? after(pos, now + 1) : {}) });
-    else save({ breakAt: now, ['t:' + now]: { kind: 'event', event: 'break', label: `Break started (${clock(now - (run.actAt || run.startedAt))} since the last start)` } });
+    if (run.breakAt) save({ ...NO_LENGTH, breakAt: null, actAt: now, ...Object.fromEntries(counts.map(({ key, ...c }) => [key, { ...c, ends: c.ends + now - run.breakAt }])), ['t:' + now]: { kind: 'event', event: 'resume', label: `${back ? `${steps[pos - 1].cues[0].name} ended` : 'Resumed'} after ${clock(now - run.breakAt)}` }, ...(back ? after(pos, now + 1) : {}) });
+    else save({ ...NO_LENGTH, breakAt: now, ['t:' + now]: { kind: 'event', event: 'break', label: `Break started (${clock(now - (run.actAt || run.startedAt))} since the last start)` } });
   }
   async function end() {
     if (prac) return save(ending(Math.max(T(), (log.at(-1)?.at || 0) + 1)));
@@ -166,6 +167,7 @@ export function Call({ store, user, team }) {
   const startBtn = !run && html`<button class="go show-start" disabled=${!steps.length} onClick=${prac ? startPractice : start}>START</button>`;
   // On a break the big button ends it. The space bar doesn't, so a stray press can't start the act.
   const goBtn = mine && (run.breakAt ? html`<button class="go end-break" onClick=${toggleBreak}>${atBreak ? `End ${atBreak}` : 'Resume show'}</button>` : html`<button class=${`go ${step?.kind || ''}${cnt ? ' running' : ''}`} disabled=${!step} onClick=${advance}>${step?.kind === 'standby' ? 'STANDBY' : step?.kind === 'scene' ? 'NEXT' : step?.kind === 'break' ? 'BREAK' : step?.kind === 'timer' ? (cnt ? 'SKIP' : 'START') : 'GO'}</button>`);
+  const breakTime = !prac && run?.breakAt && html`<${BreakTime} key=${run.breakAt} run=${run} name=${atBreak} edit=${store.canEdit} save=${save} />`;
   const together = !prac && html`<${Together} store=${store} user=${user} run=${run} mine=${mine} />`;
   const now = T(), last = run && steps[pos - 1], changed = new Map(log.filter((e) => e.kind === 'scene').map((e) => [e.id, e.at]));
   return html`<div class=${'call' + (dim ? ' dim' : '') + (showScript ? '' : ' no-script') + (noSide ? ' no-side' : '')}>
@@ -173,7 +175,7 @@ export function Call({ store, user, team }) {
     : html`<div class="empty"><p>${error || (script ? 'Opening the script…' : 'No script in this show. Call from the list.')}</p></div>`}</section>
     <aside class="caller">
       <div class="clocks"><div><span>Show</span><b>${clock(run ? now - run.startedAt : 0)}</b></div><div><span>${!run ? 'Act' : run.breakAt ? 'Break' : preshow ? 'Pre-show' : run.actAt ? 'This act' : 'Act'}</span><b class=${run?.breakAt ? 'brk' : ''}>${clock(run ? now - (run.breakAt || run.actAt || run.startedAt) : 0)}</b></div><div><span>Time</span><b>${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</b></div></div>
-      ${together}
+      ${together}${breakTime}
       ${prac && html`<div class="follow"><span>${live ? 'Practice. A show is being called now.' : 'Practice. No report is made.'}</span>${live && html`<button onClick=${leavePractice}>Go to it</button>`}</div>${prac.url && html`<${Recording} rec=${prac} innerRef=${media} onSeeked=${rewound} onFail=${leavePractice} />`}`}
       ${!prac && (!run || run.breakAt) && html`<${ListPeek} key=${run ? 'mid' : 'pre'} store=${lists} user=${user} team=${team} dayId=${run?.day} when=${run ? 'mid' : 'pre'} />`}
       ${run && !mine && html`<div class="follow"><span>Following ${run.by}</span>${script && html`<button onClick=${() => setShowScript(!showScript)}>${showScript ? 'Cues only' : 'Show script'}</button>`}${store.canEdit && html`<button onClick=${takeOver}>Take over</button>`}</div>`}
@@ -187,7 +189,7 @@ export function Call({ store, user, team }) {
       ${!phone && !prac && (!run || store.canEdit || run.notes) && html`<${Notes} key=${run?.id || 'early'} value=${run ? run.notes : early} disabled=${!store.canEdit} onSave=${(notes) => (run ? save({ notes }) : setEarly(notes))} />`}
       ${chart && showChart && html`<div class="mini"><${Stage} store=${store} chart=${chart} planUrl=${planUrl} /><span>${store.list('chart').slice().sort(byOrder).findIndex((c) => c.id === chart.id) + 1}. ${chartName(chart, first)}</span></div>`}
       <div class="call-foot">${!run && html`<button onClick=${prac ? leavePractice : () => setReady(false)}>${prac ? 'Leave practice' : 'Go back'}</button>`}${mine && !prac && !run.breakAt && html`<button onClick=${toggleBreak}>Start break</button>`}${!phone && !prac && showScript && doc && html`<button onClick=${() => setSide(false)}>Hide sidebar</button>`}${chart && html`<button onClick=${() => setShowChart(!showChart)}>${showChart ? 'Hide chart' : 'Show chart'}</button>`}${showScript && doc && html`<button onClick=${() => setDim(!dim)}>${dim ? 'White pages' : 'Dark pages'}</button>`}${script && (!run || mine) && html`<button onClick=${() => setShowScript(!showScript)}>${showScript ? 'Cues only' : 'Show script'}</button>`}${!prac && html`<${QuickMessage} store=${store} />`}${mine && html`<button class="danger-text" onClick=${end}>${prac ? 'End practice' : 'End run'}</button>`}</div>${showScript && html`<div class="turn">${turnBox}</div>`}
-    </aside>${noSide && html`<div class="call-bar"><button onClick=${() => setSide(true)}>Show sidebar</button><b class="clock">${clock(run ? now - (run.breakAt || run.actAt || run.startedAt) : 0)}</b><div class="up"><small>${!run ? 'First' : run.breakAt ? 'On break. Next' : 'Next'}</small><b>${step ? stepLabel(step, depts) : 'End of the show'}</b>${cnt && html`<em>${mmss(Math.ceil(left / 1000))}</em>`}</div>${together}${startBtn}${goBtn}</div>`}${popups}</div>`;
+    </aside>${noSide && breakTime && html`<div class="bar-break">${breakTime}</div>`}${noSide && html`<div class="call-bar"><button onClick=${() => setSide(true)}>Show sidebar</button><b class="clock">${clock(run ? now - (run.breakAt || run.actAt || run.startedAt) : 0)}</b><div class="up"><small>${!run ? 'First' : run.breakAt ? 'On break. Next' : 'Next'}</small><b>${step ? stepLabel(step, depts) : 'End of the show'}</b>${cnt && html`<em>${mmss(Math.ceil(left / 1000))}</em>`}</div>${together}${startBtn}${goBtn}</div>`}${popups}</div>`;
 }
 
 /** What is called after START and before the first scene. Announcements and house cues can be added here without being on the script. */

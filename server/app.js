@@ -737,6 +737,7 @@ export function createApp(db, { sendPush } = {}) {
     if (ops.some((o) => o.type === 'day')) { remind.changed(); remind.check(); }
     for (const o of ops) if (o.type === 'day' && o.patch.open) remind.opened(showId, o.id).catch((e) => console.error('Reminders failed:', e.message));
     const ticks = ops.filter((o) => o.type === 'task' && o.patch.done).map((o) => o.id); if (ticks.length) remind.ticked(showId, ticks, { id: req.user.id, name: req.user.name }).catch((e) => console.error('Reminders failed:', e.message));
+    for (const id of new Set(ops.filter((o) => o.type === 'run' && (o.deleted || ['breakAt', 'breakEnds', 'endedAt'].some((k) => k in o.patch))).map((o) => o.id))) remind.onBreak(showId, id).catch((e) => console.error('Reminders failed:', e.message));
     for (const id of new Set(ops.filter((o) => o.type === 'run' && (o.patch.breakAt || o.patch.endedAt)).map((o) => o.id))) remind.run(showId, id).catch((e) => console.error('Reminders failed:', e.message));
   });
 

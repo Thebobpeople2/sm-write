@@ -204,16 +204,28 @@ export function runParts(run) {
   if (run.endedAt) close(run.endedAt, false);
   return { list, open };
 }
+/** Each scene as people backstage say it, "Act 1, Scene 2", with its name apart. Numbers in the name itself, such as "1.2 The lantern" or "Scene 2: The lantern", are used.
+    Otherwise scenes are counted, starting again after each intermission. Without an intermission, or an act in the name, there is no act to say. */
+export function sceneTitles(marks) {
+  const out = new Map(), acts = marks.some((s) => s.break); let act = 1, n = 0;
+  for (const s of marks) {
+    const name = (s.name || '').trim(); if (s.break) { out.set(s.id, { title: name || 'Intermission', name: '' }); act++; n = 0; continue; }
+    n++; const m = /^(?:act\s+(\w+)[\s,:.–-]*)?(?:scene\s+(\w+)|(\d+)\.(\d+\w*))(?![\w])[\s:.,–-]*(.*)$/i.exec(name), a = m?.[1] || m?.[3] || (acts ? act : null);
+    out.set(s.id, { title: `${a ? `Act ${a}, ` : ''}Scene ${m?.[2] || m?.[4] || n}`, name: m ? m[5] : name });
+  }
+  return out;
+}
 /** What the show details screen says about a run: the act, the scene, what is next, and how long this part usually lasts.
     `past` is finished runs. The usual length is the middle one of them, so one odd run doesn't throw it off. */
 export function showNow(run, past, steps) {
   const pos = nextStep(steps, run.at), marks = steps.filter(isPlace), been = steps.slice(0, pos).filter(isPlace), cur = been.at(-1), next = steps.slice(pos).find(isPlace)?.cues[0], { open } = runParts(run);
-  const acts = marks.some((s) => s.kind === 'break'), act = 1 + been.filter((s) => s.kind === 'break').length, planned = !!run.breakAt && cur?.kind === 'break' && runEntries(run).findLast((e) => e.event === 'break')?.id === cur.cues[0].id;
-  const state = !marks.length ? 'show' : planned ? 'break' : !cur ? 'preshow' : cur.kind === 'break' ? 'between' : 'scene', id = !cur ? 'preshow' : cur.cues[0].id;
+  const act = 1 + been.filter((s) => s.kind === 'break').length, planned = !!run.breakAt && cur?.kind === 'break' && runEntries(run).findLast((e) => e.event === 'break')?.id === cur.cues[0].id, timed = !!run.breakAt && Number.isFinite(run.breakEnds);
+  const titles = sceneTitles(marks.map((s) => ({ ...s.cues[0], break: s.kind === 'break' }))), state = planned || timed ? 'break' : !marks.length ? 'show' : !cur ? 'preshow' : cur.kind === 'break' ? 'between' : 'scene', id = !cur ? 'preshow' : cur.cues[0].id;
   const lengths = past.map((r) => runParts(r).list.findLast((p) => p.id === id && (p.whole || !next))?.ms).filter((x) => x != null).sort((a, b) => a - b), m = lengths.length >> 1;
-  return { startedAt: run.startedAt, state, act: !acts || state === 'preshow' || planned ? null : `Act ${act}`, name: { show: 'Show running', break: cur?.cues[0].name, preshow: 'Pre-show', between: `Act ${act}`, scene: cur?.cues[0].name }[state] || 'Scene',
-    ...(state === 'between' ? { act: null } : {}), from: state !== 'between' && state !== 'show' && open?.id === id ? open.from : null, held: run.breakAt && !planned ? run.breakAt : null,
-    next: next ? { name: next.name || 'Scene', kind: next.kind } : null, usual: lengths.length ? Math.round(lengths.length % 2 ? lengths[m] : (lengths[m - 1] + lengths[m]) / 2) : null };
+  const says = { show: { title: 'Show running' }, preshow: { title: 'Pre-show' }, between: { title: `Act ${act}` }, break: planned ? titles.get(id) : { title: 'Break' }, scene: titles.get(id) }[state];
+  return { startedAt: run.startedAt, by: run.by || null, state, title: says.title, name: says.name || '', from: state === 'break' ? run.breakAt : state !== 'between' && state !== 'show' && open?.id === id ? open.from : null,
+    held: run.breakAt && state !== 'break' ? run.breakAt : null, back: timed ? run.breakEnds : null, next: next ? { ...titles.get(next.id), kind: next.kind } : null,
+    usual: lengths.length ? Math.round(lengths.length % 2 ? lengths[m] : (lengths[m - 1] + lengths[m]) / 2) : null };
 }
 
 /** Index of the next step to call. `at` is the last cue called, kept with its place so the answer

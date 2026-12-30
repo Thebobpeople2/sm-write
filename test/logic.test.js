@@ -198,13 +198,18 @@ test('show details: act, scene, next and the usual length', () => {
   const full = run([[1, s('preshow')], [10, s('a')], [30, brk()], [80, res], [160, s('b')], [360, brk('i')], [1260, res], [1265, s('c')]], { endedAt: 1565 });
   assert.deepEqual(L.runParts(full).list, [['preshow', 9, true], ['a', 100, true], ['b', 200, true], ['i', 900, true], ['c', 300, false]].map(([id, ms, whole]) => ({ id, ms, whole })));
   const short = run([[1, s('preshow')], [20, s('a')], [25, { kind: 'event', event: 'end' }]], { endedAt: 25 }), past = [full, short], at = (id, i, kind = 'scene') => ({ at: { id, kind, i } });
-  const see = (r, p = past) => { const { state, act, name, from, held, next, usual } = L.showNow(r, p, steps); return [state, act, name, from, held, next?.name, usual]; };
-  assert.deepEqual(see(run([[1, s('preshow')]])), ['preshow', null, 'Pre-show', 1, null, 'One', 14], 'the middle of two');
-  assert.deepEqual(see(run([[1, s('preshow')], [5, s('a')]], at('a', 0))), ['scene', 'Act 1', 'One', 5, null, 'Two', 100], 'a run that stopped in a scene says nothing about its length');
-  assert.deepEqual(see(run([[5, s('a')], [20, brk()]], { ...at('a', 0), breakAt: 20 })), ['scene', 'Act 1', 'One', 5, 20, 'Two', 100]);
-  assert.deepEqual(see(run([[5, s('a')], [20, brk()], [50, res]], at('a', 0))), ['scene', 'Act 1', 'One', 35, null, 'Two', 100]);
-  assert.deepEqual(see(run([[5, s('b')], [20, brk('i')]], { ...at('i', 2, 'break'), breakAt: 20 })), ['break', null, 'Intermission', 20, null, 'Three', 900]);
-  assert.deepEqual(see(run([[5, s('b')], [20, brk('i')], [40, res]], at('i', 2, 'break'))).slice(0, 6), ['between', null, 'Act 2', null, null, 'Three']);
-  assert.deepEqual(see(run([[50, s('c')]], at('c', 3))), ['scene', 'Act 2', 'Three', 50, null, undefined, 300], 'the last scene runs to the end');
+  const see = (r, p = past) => { const { state, title, name, from, held, next, usual } = L.showNow(r, p, steps); return [state, title, name, from, held, next && [next.title, next.name].filter(Boolean).join(': '), usual]; };
+  assert.deepEqual(see(run([[1, s('preshow')]])), ['preshow', 'Pre-show', '', 1, null, 'Act 1, Scene 1: One', 14], 'the middle of two');
+  assert.deepEqual(see(run([[1, s('preshow')], [5, s('a')]], at('a', 0))), ['scene', 'Act 1, Scene 1', 'One', 5, null, 'Act 1, Scene 2: Two', 100], 'a run that stopped in a scene says nothing about its length');
+  assert.deepEqual(see(run([[5, s('a')], [20, brk()]], { ...at('a', 0), breakAt: 20 })), ['scene', 'Act 1, Scene 1', 'One', 5, 20, 'Act 1, Scene 2: Two', 100]);
+  assert.deepEqual(see(run([[5, s('a')], [20, brk()], [50, res]], at('a', 0))), ['scene', 'Act 1, Scene 1', 'One', 35, null, 'Act 1, Scene 2: Two', 100]);
+  assert.deepEqual(see(run([[5, s('b')], [20, brk('i')]], { ...at('i', 2, 'break'), breakAt: 20 })), ['break', 'Intermission', '', 20, null, 'Act 2, Scene 1: Three', 900]);
+  assert.deepEqual(see(run([[5, s('b')], [20, brk('i')], [40, res]], at('i', 2, 'break'))).slice(0, 6), ['between', 'Act 2', '', null, null, 'Act 2, Scene 1: Three']);
+  assert.deepEqual(see(run([[50, s('c')]], at('c', 3))), ['scene', 'Act 2, Scene 1', 'Three', 50, null, null, 300], 'the last scene runs to the end');
   assert.deepEqual(see(run([[50, s('c')]], at('c', 3)), []).at(-1), null); assert.equal(L.showNow(run([]), [], []).state, 'show');
+  // A break of a set length counts down, marked in the scenes or not.
+  const b = L.showNow(run([[5, s('a')], [20, brk()]], { ...at('a', 0), breakAt: 20, breakEnds: 900, by: 'Olive' }), past, steps); assert.deepEqual([b.state, b.title, b.from, b.held, b.back, b.by], ['break', 'Break', 20, null, 900, 'Olive']);
+  const says = (...names) => [...L.sceneTitles(names.map((name, i) => ({ id: i, name, break: name === 'Intermission' }))).values()].map((x) => [x.title, x.name].join('|'));
+  assert.deepEqual(says('River Bank', "A Boy's Bedroom", 'Intermission', 'Campus'), ['Act 1, Scene 1|River Bank', "Act 1, Scene 2|A Boy's Bedroom", 'Intermission|', 'Act 2, Scene 1|Campus']);
+  assert.deepEqual(says('1.1 The terminal', '2.3b The lantern', 'Act II, Scene 4: Docks', 'Scene 5 - Home', 'Scenery', '12 Angry Men'), ['Act 1, Scene 1|The terminal', 'Act 2, Scene 3b|The lantern', 'Act II, Scene 4|Docks', 'Scene 5|Home', 'Scene 5|Scenery', 'Scene 6|12 Angry Men']);
 });

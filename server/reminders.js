@@ -76,5 +76,32 @@ export function reminders({ db, newId, push, site, isWatching }) {
       await deliver(showId, by, sm.id, `${show.title}: ${name[d.data.kind === 'rehearsal' ? 'rehearsal' : 'perf'][when]} is all done, ${jobs.length} of ${jobs.length} (${dayName(d.data.date)}). ${by.name} ticked the last job.`, sm.name);
     }
   }
-  return { check, run, opened, ticked, changed: () => { due = 0; } };
+  /* The end of a break of a set length: the Stage Manager hears 15, 10, 5 and 2 minutes before, leaving out any as long as the break itself.
+     Kept in memory with a timer for each. After a restart, `check` finds the breaks that are on. */
+  const breaks = new Map(), LATE = 90e3; let found = false;
+  async function onBreak(showId, runId, now = Date.now()) {
+    const key = `${showId}/${runId}`, was = breaks.get(key); if (was) { was.timers.forEach(clearTimeout); breaks.delete(key); }
+    const [r] = await db.q("select data from records where show_id=$1 and id=$2 and type='run' and not deleted", [showId, runId]), d = r?.data;
+    if (!d?.breakAt || d.endedAt || !Number.isFinite(d.breakEnds) || !Number.isFinite(d.breakMins) || d.breakEnds <= now || d.breakEnds - now > 5 * HOUR) return;
+    const marks = [15, 10, 5, 2].filter((m) => m < d.breakMins && d.breakEnds - m * 60e3 > now);
+    breaks.set(key, { showId, runId, ends: d.breakEnds, marks, timers: marks.map((m) => { const t = setTimeout(() => sweep(), d.breakEnds - m * 60e3 - Date.now() + 50); t.unref?.(); return t; }) });
+  }
+  async function sweep(now = Date.now()) {
+    for (const [key, b] of breaks) {
+      const due = b.marks.filter((m) => b.ends - m * 60e3 <= now); b.marks = b.marks.filter((m) => !due.includes(m)); if (!b.marks.length) breaks.delete(key);
+      const m = due.at(-1); if (!m || now - (b.ends - m * 60e3) > LATE) continue;
+      try {
+        const [r] = await db.q("select data from records where show_id=$1 and id=$2 and type='run' and not deleted", [b.showId, b.runId]), d = r?.data; if (!d?.breakAt || d.endedAt || d.breakEnds !== b.ends) continue;
+        if (!(await db.q('insert into reminded values ($1,$2,$3) on conflict do nothing returning day_id', [b.showId, b.runId, `back:${m}:${b.ends}`])).length) continue;
+        const sm = await stageManager(db.q, b.showId), [show] = await db.q('select title from shows where id=$1', [b.showId]); if (!sm) continue;
+        const name = String(d.breakName || 'Break').slice(0, 80), at = typeof d.breakBack === 'string' ? ` Places at ${d.breakBack.slice(0, 20)}.` : '';
+        await push.tell(site(), [sm.id], { title: sm.name, body: `${name} ends in ${m} minutes.${at}\n${show.title}`, url: `/#/show/${b.showId}/call`, tag: 'break:' + b.showId }, { direct: true, ttl: 90 });
+      } catch (e) { console.error('Reminders failed:', e.message); }
+    }
+  }
+  async function findBreaks(now) {
+    if (found) return; found = true;
+    try { for (const r of await db.q("select show_id, id from records where type='run' and not deleted and data->>'breakEnds' is not null and data->>'endedAt' is null")) if (!breaks.has(`${r.show_id}/${r.id}`)) await onBreak(r.show_id, r.id, now); } catch (e) { found = false; console.error('Reminders failed:', e.message); }
+  }
+  return { check: async (now = Date.now()) => { await findBreaks(now); await sweep(now); await check(now); }, run, opened, ticked, onBreak, sweep, changed: () => { due = 0; } };
 }
