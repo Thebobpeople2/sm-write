@@ -191,6 +191,31 @@ export function sceneLengths(entries, endAt) {
   return out;
 }
 
+/** The parts of a run, each from its start to the next: the pre-show, scenes and marked intermissions. Other breaks are left out of the part they fell in.
+    `whole` is false for the one cut off by the end of the run. `open` is the part still going, if any. */
+export function runParts(run) {
+  const list = []; let open = null, since = null;
+  const close = (t, whole) => { if (open) list.push({ id: open.id, ms: t - open.from - (since ? t - since : 0), whole }); open = since = null; };
+  for (const e of runEntries(run)) {
+    if (e.kind === 'scene') { close(e.at, true); open = { id: e.id || e.label, from: e.at }; }
+    else if (e.event === 'break') { if (e.id) { close(e.at, true); open = { id: e.id, from: e.at, brk: true }; } else since = e.at; }
+    else if (e.event === 'resume') { if (open?.brk) close(e.at, true); else if (since) { if (open) open.from += e.at - since; since = null; } }
+  }
+  if (run.endedAt) close(run.endedAt, false);
+  return { list, open };
+}
+/** What the show details screen says about a run: the act, the scene, what is next, and how long this part usually lasts.
+    `past` is finished runs. The usual length is the middle one of them, so one odd run doesn't throw it off. */
+export function showNow(run, past, steps) {
+  const pos = nextStep(steps, run.at), marks = steps.filter(isPlace), been = steps.slice(0, pos).filter(isPlace), cur = been.at(-1), next = steps.slice(pos).find(isPlace)?.cues[0], { open } = runParts(run);
+  const acts = marks.some((s) => s.kind === 'break'), act = 1 + been.filter((s) => s.kind === 'break').length, planned = !!run.breakAt && cur?.kind === 'break' && runEntries(run).findLast((e) => e.event === 'break')?.id === cur.cues[0].id;
+  const state = !marks.length ? 'show' : planned ? 'break' : !cur ? 'preshow' : cur.kind === 'break' ? 'between' : 'scene', id = !cur ? 'preshow' : cur.cues[0].id;
+  const lengths = past.map((r) => runParts(r).list.findLast((p) => p.id === id && (p.whole || !next))?.ms).filter((x) => x != null).sort((a, b) => a - b), m = lengths.length >> 1;
+  return { startedAt: run.startedAt, state, act: !acts || state === 'preshow' || planned ? null : `Act ${act}`, name: { show: 'Show running', break: cur?.cues[0].name, preshow: 'Pre-show', between: `Act ${act}`, scene: cur?.cues[0].name }[state] || 'Scene',
+    ...(state === 'between' ? { act: null } : {}), from: state !== 'between' && state !== 'show' && open?.id === id ? open.from : null, held: run.breakAt && !planned ? run.breakAt : null,
+    next: next ? { name: next.name || 'Scene', kind: next.kind } : null, usual: lengths.length ? Math.round(lengths.length % 2 ? lengths[m] : (lengths[m - 1] + lengths[m]) / 2) : null };
+}
+
 /** Index of the next step to call. `at` is the last cue called, kept with its place so the answer
     survives cues being added, moved or deleted during a run. */
 export function nextStep(steps, at) {

@@ -196,7 +196,7 @@ test('a role shows and changes only its own areas', async () => {
   // Without a role: on the show, and nothing in it.
   let r = await sync(asm, 'AS', [], { scope: '' }); assert.deepEqual(r.records, []); assert.equal(r.scope, '00000000'); assert.ok(!(await asm('GET', '/chat')).body.channels.length); assert.equal((await asm('GET', '/chat/messages?channel=show:ar')).status, 404);
   let team = (await asm('GET', S + '/members')).body; assert.deepEqual(team.members.map((p) => p.name).sort(), ['asm', 'olive']); assert.ok(!team.members.find((p) => p.name === 'olive').email); assert.deepEqual((await asm('GET', '/chat')).body.people.map((p) => p.name), ['olive']);
-  for (const u of ['/files/pdf', '/files/pic', '/unlocked', '/backups', '/drive/f']) assert.equal((await asm('GET', S + u)).status, 403, u); assert.deepEqual((await asm('GET', S + '/share')).body, { token: null, script: null, scriptCues: true });
+  for (const u of ['/files/pdf', '/files/pic', '/unlocked', '/backups', '/drive/f']) assert.equal((await asm('GET', S + u)).status, 403, u); assert.deepEqual((await asm('GET', S + '/share')).body, { token: null, script: null, details: null, scriptCues: true });
   // An assistant who can see the To-Do list sees that, and nothing else.
   const role = async (name, can) => (await owner('POST', S + '/roles', { name, can })).body.id, give = (...roles) => owner('PUT', `${S}/members/${uid}/roles`, { roles }), todo = await role('ASM', { todo: 1, nonsense: 9, script: 'x' }); await give(todo);
   r = await sync(asm, 'AS', [], { since: 999, scope: '00000000' }); assert.equal(r.reset, true); assert.deepEqual(types(r), ['day', 'show', 'task']); assert.equal((await asm('GET', S + '/files/pic')).status, 200); assert.equal((await asm('GET', S + '/files/pdf')).status, 404);
@@ -375,6 +375,23 @@ test('role templates: admins make them, any owner brings them in', async () => {
   assert.equal((await client()('POST', '/shows/s1/roles/import', { ids: [] })).status, 401);
   await owner('PUT', '/admin/role-templates/' + t[0].id, { name: 'Deputy SM', access: 'viewer' }); await owner('DELETE', '/admin/role-templates/' + t[1].id);
   assert.deepEqual((await c('GET', '/role-templates')).body.roles.map((r) => r.name), ['Deputy SM', 'Props']);
+});
+
+test('the show details link gives the times and scene names, and nothing else', async () => {
+  await owner('POST', '/shows', { id: 'sd', title: 'Boards' }); const S = '/shows/sd', t = Date.now() - 600e3; let n = 0;
+  const s = async (...ops) => assert.ok(!(await owner('POST', S + '/sync', { clientId: 'SD', since: 0, ops: ops.map(([id, type, patch]) => ({ seq: ++n, id, type, patch })) })).body.rejected);
+  await s(['a', 'scene', { name: 'One', order: 1 }], ['b', 'scene', { name: 'Two', order: 2 }], ['q', 'cue', { kind: 'cue', page: 1, x: 0.5, y: 0.5, number: '1', text: 'HUSH1' }],
+    ['r0', 'run', { startedAt: 1000, endedAt: 700e3, notes: 'HUSH2', by: 'HUSH3', ['t:1001']: { kind: 'scene', id: 'preshow' }, ['t:60000']: { kind: 'scene', id: 'a', label: 'One' }, ['t:360000']: { kind: 'scene', id: 'b', label: 'Two' } }]);
+  assert.equal((await editor('POST', S + '/share', { on: true, kind: 'details' })).status, 404); assert.equal((await stranger('GET', '/public-details/null')).status, 404);
+  const { token } = (await owner('POST', S + '/share', { on: true, kind: 'details' })).body, P = '/public-details/' + token, get = async () => (await stranger('GET', P)).body; assert.equal((await owner('GET', S + '/share')).body.details, token);
+  const idle = await get(); assert.deepEqual([idle.title, idle.on], ['Boards', null]); assert.ok(Math.abs(idle.now - Date.now()) < 5000);
+  await s(['r1', 'run', { startedAt: t, notes: 'HUSH4', by: 'HUSH5', device: 'HUSH6', at: { id: 'a', kind: 'scene', i: 0 }, ['t:' + (t + 5000)]: { kind: 'scene', id: 'a', label: 'One' } }]);
+  const d = await get(); assert.deepEqual(d.on, { startedAt: t, state: 'scene', act: null, name: 'One', from: t + 5000, held: null, next: { name: 'Two', kind: 'scene' }, usual: 300e3 }); assert.ok(!JSON.stringify(d).includes('HUSH'));
+  await s(['b', 'scene', { name: 'Two again' }], ['sd', 'show', { title: 'New name' }]); assert.deepEqual([(await get()).on.next.name, (await get()).title], ['Two again', 'New name'], 'a change is seen at once');
+  await s(['r1', 'run', { endedAt: Date.now() }]); assert.equal((await get()).on, null);
+  assert.equal((await stranger('GET', '/public/' + token)).status, 404); assert.equal((await stranger('GET', '/public-script/' + token)).status, 404);
+  const next = (await owner('POST', S + '/share', { on: true, kind: 'details' })).body.token; assert.equal((await stranger('GET', P)).status, 404); assert.equal((await stranger('GET', '/public-details/' + next)).status, 200);
+  await owner('DELETE', S); assert.equal((await stranger('GET', '/public-details/' + next)).status, 404, 'gone with the show');
 });
 
 test('the script link gives the script and nothing else', async () => {

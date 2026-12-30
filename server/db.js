@@ -83,6 +83,7 @@ create table if not exists reminded (
   show_id text not null references shows(id) on delete cascade,
   day_id text not null, what text not null, primary key (show_id, day_id, what));
 alter table shows add column if not exists script_token text unique;
+alter table shows add column if not exists details_token text unique;
 alter table shows add column if not exists script_cues boolean not null default true;
 create table if not exists role_templates (id text primary key, name text not null, access text not null);
 alter table show_roles add column if not exists can jsonb;

@@ -80,11 +80,11 @@ function FromTemplates({ have, admin, add, onClose }) {
       <footer><button class="primary" disabled=${!picked.size} onClick=${() => add([...picked])}>${picked.size ? `Add ${count(picked.size, 'role', 'roles')}` : 'Add'}</button></footer>`)}<//>`;
 }
 
-const LINKS = { files: ['Files only', '#/files/', 'Opens the Files tab, to view and download. Items marked Team only stay hidden.'], script: ['Script only', '#/read/', 'Opens the script to read.'] };
+const LINKS = { details: ['Show details', '#/details/', 'A screen for the greenroom. It shows the time, and while you are calling, the run time, act, scene and about how long until the next one.'], files: ['Files only', '#/files/', 'Opens the Files tab, to view and download. Items marked Team only stay hidden.'], script: ['Script only', '#/read/', 'Opens the script to read.'] };
 /** Links for people without an account. Each shows its one thing and nothing else of the show. */
 export function ViewerLinks({ store, only }) {
   const [d, setD] = useState(null), [err, setErr] = useState(''), owner = store.role === 'owner';
-  const load = () => api('GET', `/shows/${store.id}/share`).then((r) => { setD({ files: r.token, script: r.script, cues: r.scriptCues }); setErr(''); }).catch((e) => setErr(e.status === 0 ? 'Connect to see the viewer links.' : e.message)); useEffect(() => { load(); }, []);
+  const load = () => api('GET', `/shows/${store.id}/share`).then((r) => { setD({ files: r.token, script: r.script, details: r.details, cues: r.scriptCues }); setErr(''); }).catch((e) => setErr(e.status === 0 ? 'Connect to see the viewer links.' : e.message)); useEffect(() => { load(); }, []);
   async function set(kind, on) {
     if (d[kind] && !await ask(on ? { title: 'Replace this link?', body: 'The current link stops working for everyone who has it.', action: 'Replace link' } : { title: 'Turn off this link?', body: 'It stops working for everyone who has it.', action: 'Turn off' })) return;
     try { await api('POST', `/shows/${store.id}/share`, { on, kind }); await load(); } catch (e) { toast(e.message); }
@@ -93,7 +93,7 @@ export function ViewerLinks({ store, only }) {
       ${on && html`<${LinkBox} url=${location.origin + '/' + path + on} />`}
       ${on && k === 'script' && html`<label class="check"><input type="checkbox" disabled=${!owner} checked=${d.cues} onChange=${async (e) => { try { await api('PUT', `/shows/${store.id}/share`, { cues: e.target.checked }); } catch (x) { toast(x.message); } load(); }} />Show the cues and markings on it</label>`}
       ${on && owner && html`<div class="row"><button class="ghost" onClick=${() => set(k, true)}>Replace link</button><button class="danger-text" aria-label=${`Turn off the ${k} link`} onClick=${() => set(k, false)}>Turn off</button></div>`}</div>`; };
-  return html`<section class="viewer-links"><h2>Viewer links</h2><p class="hint">${err || (only ? 'Anyone with this link can see these files without an account, and nothing else of the show.' : 'Anyone with one of these can look without an account. They see that one thing, and nothing else of the show.')}</p>${d && (only ? [only] : ['script', 'files']).map(card)}</section>`;
+  return html`<section class="viewer-links"><h2>Viewer links</h2><p class="hint">${err || (only ? 'Anyone with this link can see these files without an account, and nothing else of the show.' : 'Anyone with one of these can look without an account. They see that one thing, and nothing else of the show.')}</p>${d && (only ? [only] : ['details', 'script', 'files']).map(card)}</section>`;
 }
 
 const toB64 = (blob) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1] || ''); r.onerror = () => no(r.error); r.readAsDataURL(blob); });

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hashPassword, checkPassword, newToken, hashToken, newId } from './auth.js';
-import { byOrder, jobDay, partOpen, wentOf } from '../public/js/logic.js';
+import { byOrder, jobDay, partOpen, wentOf, buildSteps, showNow } from '../public/js/logic.js';
 import { EVERYTHING, NOTHING, readCan, readable, writable, showKey, scopeOf, changes, full } from '../public/js/access.js';
 import { BASIC, canOf, accessWord, everyone, showsOf, onShow, basicRole } from './access.js';
 import { reminders, stageManager } from './reminders.js';
@@ -431,7 +431,7 @@ export function createApp(db, { sendPush } = {}) {
       await q('delete from shows where id=$1', [req.params.id]);
       await q('delete from messages where channel=$1', ['show:' + req.params.id]);
       await q('delete from chat_reads where channel=$1', ['show:' + req.params.id]);
-    });
+    }); staleDetails(req.params.id);
     res.json({ ok: true });
   });
 
@@ -732,6 +732,7 @@ export function createApp(db, { sendPush } = {}) {
       const records = await q('select id,type,data,deleted,rev from records where show_id=$1 and rev>$2 and rev<=$3 and type = any($4::text[]) order by rev', [showId, since, rev, readable(req.can)]);
       return { rev, records, ...(reset ? { reset: true } : {}), ...(no ? { refused: no } : {}), ...(no && had === undefined ? { rejected: true, rev: 0, records: [] } : {}) };
     });
+    if (ops.some((o) => ['show', 'run', 'scene', 'cue'].includes(o.type))) staleDetails(showId);
     res.json({ role: wordFor(req.owner, req.can), can: req.can, scope, ...out, others: together(req, clientId, req.body.here) });
     if (ops.some((o) => o.type === 'day')) { remind.changed(); remind.check(); }
     for (const o of ops) if (o.type === 'day' && o.patch.open) remind.opened(showId, o.id).catch((e) => console.error('Reminders failed:', e.message));
@@ -869,12 +870,12 @@ export function createApp(db, { sendPush } = {}) {
     res.json({ ok: true });
   });
   api.get('/shows/:id/share', member(), async (req, res) => {
-    const [s] = await db.q('select share_token, script_token, script_cues from shows where id=$1', [req.params.id]);
-    res.json({ token: req.can.files ? s.share_token : null, script: req.can.script ? s.script_token : null, scriptCues: s.script_cues });
+    const [s] = await db.q('select share_token, script_token, details_token, script_cues from shows where id=$1', [req.params.id]);
+    res.json({ token: req.can.files ? s.share_token : null, script: req.can.script ? s.script_token : null, details: req.can.call ? s.details_token : null, scriptCues: s.script_cues });
   });
   api.post('/shows/:id/share', member('owner'), async (req, res) => {
     const token = req.body?.on ? newToken() : null;
-    await db.q(`update shows set ${req.body?.kind === 'script' ? 'script_token' : 'share_token'}=$2 where id=$1`, [req.params.id, token]);
+    await db.q(`update shows set ${{ script: 'script_token', details: 'details_token' }[req.body?.kind] || 'share_token'}=$2 where id=$1`, [req.params.id, token]); staleDetails(req.params.id);
     res.json({ token });
   });
   api.put('/shows/:id/share', member('owner'), async (req, res) => { await db.q('update shows set script_cues=$2 where id=$1', [req.params.id, req.body?.cues === true]); res.json({ ok: true }); });
@@ -891,6 +892,23 @@ export function createApp(db, { sendPush } = {}) {
     res.json({ title: s.title, script: script ? { fileId: script.fileId, format: script.format, firstPage: script.firstPage } : null, margins: s.script_cues ? { l: show.marginL || 0, r: show.marginR || 0 } : { l: 0, r: 0 }, cues: pick('cue'), marks: pick('mark'), scenes: pick('scene'), depts: pick('dept'), numLook: s.script_cues ? show.numLook : undefined });
   });
   api.get('/public-script/:token/file', async (req, res) => { const { s, script } = await scriptLink(req.params.token); need(script, 404, 'There is no script yet.'); await sendFile(req, res, s.id, String(script.fileId), 'script', true); });
+  /* The show details link, for a screen in the greenroom. Only the title, the times and the names of the scene now and next are sent.
+     A screen asks every few seconds all day, so the answer is kept until something in the show changes, and the database can rest. */
+  const details = new Map();
+  function staleDetails(showId) { for (const [t, x] of details) if (x.show === showId) details.delete(t); }
+  async function findDetails(token, kept) {
+    const [s] = await db.q('select id, title from shows where details_token=$1', [token]); need(s, 404, 'This link was turned off or replaced. Ask your stage manager for the new one.');
+    kept.show = s.id; details.set(token, kept); // from here on, a change to the show throws this answer away
+    const runs = (await db.q("select data from records where show_id=$1 and type='run' and not deleted order by coalesce((data->>'startedAt')::numeric, 0) desc limit 16", [s.id])).map((r) => r.data), run = runs.find((r) => !r.endedAt && r.startedAt);
+    const [{ title }] = await db.q('select title from shows where id=$1', [s.id]); if (!run) return { title, on: null };
+    const rows = (await db.q("select id, type, data from records where show_id=$1 and not deleted and type in ('cue','scene')", [s.id])).map((r) => ({ ...r.data, id: r.id, type: r.type }));
+    return { title, on: showNow(run, runs.filter((r) => r.endedAt).slice(0, 10), buildSteps(rows.filter((r) => r.type === 'cue'), rows.filter((r) => r.type === 'scene'))) };
+  }
+  api.get('/public-details/:token', async (req, res) => {
+    const { token } = req.params; let kept = details.get(token);
+    if (!kept) { kept = {}; kept.answer = findDetails(token, kept).catch((e) => { if (details.get(token) === kept) details.delete(token); throw e; }); }
+    res.json({ ...(await kept.answer), now: Date.now() });
+  });
   const shared = async (token) => {
     const [s] = await db.q('select id, title from shows where share_token=$1', [token]);
     need(s, 404, 'This link was turned off or replaced. Ask your stage manager for the new one.');
