@@ -80,7 +80,7 @@ function FromTemplates({ have, admin, add, onClose }) {
       <footer><button class="primary" disabled=${!picked.size} onClick=${() => add([...picked])}>${picked.size ? `Add ${count(picked.size, 'role', 'roles')}` : 'Add'}</button></footer>`)}<//>`;
 }
 
-const LINKS = { details: ['Show details', '#/details/', 'A screen for the greenroom. It shows the time, and while you are calling, the run time, act, scene and about how long until the next one.'], files: ['Files only', '#/files/', 'Opens the Files tab, to view and download. Items marked Team only stay hidden.'], script: ['Script only', '#/read/', 'Opens the script to read.'] };
+const LINKS = { details: ['Show details', '#/details/', 'A screen for the greenroom. It shows the time, and while you are calling, the run time, act, scene and about how long until the next one. Put your own text on it from the Control Panel, on the Call tab.'], files: ['Files only', '#/files/', 'Opens the Files tab, to view and download. Items marked Team only stay hidden.'], script: ['Script only', '#/read/', 'Opens the script to read.'] };
 /** Links for people without an account. Each shows its one thing and nothing else of the show. */
 export function ViewerLinks({ store, only }) {
   const [d, setD] = useState(null), [err, setErr] = useState(''), owner = store.role === 'owner';

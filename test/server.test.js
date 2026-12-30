@@ -386,9 +386,14 @@ test('the show details link gives the times and scene names, and nothing else', 
   const { token } = (await owner('POST', S + '/share', { on: true, kind: 'details' })).body, P = '/public-details/' + token, get = async () => (await stranger('GET', P)).body; assert.equal((await owner('GET', S + '/share')).body.details, token);
   const idle = await get(); assert.deepEqual([idle.title, idle.on], ['Boards', null]); assert.ok(Math.abs(idle.now - Date.now()) < 5000);
   await s(['r1', 'run', { startedAt: t, notes: 'HUSH4', by: 'Olive', device: 'HUSH6', at: { id: 'a', kind: 'scene', i: 0 }, ['t:' + (t + 5000)]: { kind: 'scene', id: 'a', label: 'One' } }]);
-  const d = await get(); assert.deepEqual(d.on, { startedAt: t, by: 'Olive', state: 'scene', title: 'Scene 1', name: 'One', from: t + 5000, held: null, back: null, next: { title: 'Scene 2', name: 'Two', kind: 'scene' }, usual: 300e3 }); assert.ok(!JSON.stringify(d).includes('HUSH'));
+  const d = await get(); assert.deepEqual(d.on, { startedAt: t, by: 'Olive', state: 'scene', title: 'Scene 1', name: 'One', from: t + 5000, held: null, back: null, mins: null, next: { title: 'Scene 2', name: 'Two', kind: 'scene' }, usual: 300e3 }); assert.ok(!JSON.stringify(d).includes('HUSH'));
+  // Text from the Control Panel: tidied, gone when the show starts, and only for those who call.
+  assert.deepEqual([d.board, d.look, d.began, d.ended], [null, { start: '#1f8a57', end: '#7a45c4' }, { at: t + 5000, run: t }, null]);
+  const board = (at, x) => ({ board: { id: 'b1', at, lines: [{ h: 2, text: ' Half hour ', color: '#FF0000', extra: 'HUSH7' }, { h: 9, text: 'x'.repeat(300), color: 'url(x)' }, { text: '  ' }, 5], ...x } });
+  await s(['sd', 'show', { ...board(t + 4000), boardLook: { start: '#112233', end: 'red' } }]); assert.equal((await get()).board, null, 'put up before the show started'); assert.deepEqual((await get()).look, { start: '#112233', end: '#7a45c4' });
+  await s(['sd', 'show', board(t + 6000)]); assert.deepEqual((await get()).board, { id: 'b1', lines: [{ h: 2, text: 'Half hour', color: '#FF0000' }, { h: 1, text: 'x'.repeat(200), color: '#ffffff' }] }); await s(['sd', 'show', { board: null }]); assert.equal((await get()).board, null);
   await s(['b', 'scene', { name: 'Two again' }], ['sd', 'show', { title: 'New name' }]); assert.deepEqual([(await get()).on.next.name, (await get()).title], ['Two again', 'New name'], 'a change is seen at once');
-  await s(['r1', 'run', { endedAt: Date.now() }]); assert.equal((await get()).on, null);
+  const over = Date.now(); await s(['r1', 'run', { endedAt: over }]); assert.equal((await get()).on, null); assert.equal((await get()).ended, over);
   assert.equal((await stranger('GET', '/public/' + token)).status, 404); assert.equal((await stranger('GET', '/public-script/' + token)).status, 404);
   const next = (await owner('POST', S + '/share', { on: true, kind: 'details' })).body.token; assert.equal((await stranger('GET', P)).status, 404); assert.equal((await stranger('GET', '/public-details/' + next)).status, 200);
   await owner('DELETE', S); assert.equal((await stranger('GET', '/public-details/' + next)).status, 404, 'gone with the show');

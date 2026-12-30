@@ -171,7 +171,7 @@ export function putBack(recs, backup) {
   const skip = new Set(['run', 'file', 'folder', 'day', 'task']), then = new Map(backup.filter((r) => !skip.has(r.type)).map((r) => [r.id, r])), ops = [];
   for (const r of then.values()) {
     const now = recs.get(r.id), patch = {};
-    for (const k of new Set([...Object.keys(r.data), ...Object.keys(now?.data || {})])) if (!(r.type === 'show' && k === 'strict') && !alike(now?.data[k], r.data[k])) patch[k] = r.data[k] ?? null;
+    for (const k of new Set([...Object.keys(r.data), ...Object.keys(now?.data || {})])) if (!(r.type === 'show' && (k === 'strict' || k === 'board')) && !alike(now?.data[k], r.data[k])) patch[k] = r.data[k] ?? null;
     if (!now || now.deleted || Object.keys(patch).length) ops.push({ id: r.id, type: r.type, patch, ...(now?.deleted ? { deleted: false } : {}) });
   }
   for (const r of recs.values()) if (!r.deleted && !skip.has(r.type) && !then.has(r.id)) ops.push({ id: r.id, type: r.type, patch: {}, deleted: true });
@@ -219,14 +219,28 @@ export function sceneTitles(marks) {
     `past` is finished runs. The usual length is the middle one of them, so one odd run doesn't throw it off. */
 export function showNow(run, past, steps) {
   const pos = nextStep(steps, run.at), marks = steps.filter(isPlace), been = steps.slice(0, pos).filter(isPlace), cur = been.at(-1), next = steps.slice(pos).find(isPlace)?.cues[0], { open } = runParts(run);
-  const act = 1 + been.filter((s) => s.kind === 'break').length, planned = !!run.breakAt && cur?.kind === 'break' && runEntries(run).findLast((e) => e.event === 'break')?.id === cur.cues[0].id, timed = !!run.breakAt && Number.isFinite(run.breakEnds);
-  const titles = sceneTitles(marks.map((s) => ({ ...s.cues[0], break: s.kind === 'break' }))), state = planned || timed ? 'break' : !marks.length ? 'show' : !cur ? 'preshow' : cur.kind === 'break' ? 'between' : 'scene', id = !cur ? 'preshow' : cur.cues[0].id;
+  const act = 1 + been.filter((s) => s.kind === 'break').length, planned = !!run.breakAt && cur?.kind === 'break' && runEntries(run).findLast((e) => e.event === 'break')?.id === cur.cues[0].id, loose = !!run.breakAt && !marks.some((s) => s.kind === 'break'), timed = !!run.breakAt && Number.isFinite(run.breakEnds);
+  const titles = sceneTitles(marks.map((s) => ({ ...s.cues[0], break: s.kind === 'break' }))), state = planned || timed || loose ? 'break' : !marks.length ? 'show' : !cur ? 'preshow' : cur.kind === 'break' ? 'between' : 'scene', id = !cur ? 'preshow' : cur.cues[0].id;
   const lengths = past.map((r) => runParts(r).list.findLast((p) => p.id === id && (p.whole || !next))?.ms).filter((x) => x != null).sort((a, b) => a - b), m = lengths.length >> 1;
-  const says = { show: { title: 'Show running' }, preshow: { title: 'Pre-show' }, between: { title: `Act ${act}` }, break: planned ? titles.get(id) : { title: 'Break' }, scene: titles.get(id) }[state];
+  const says = { show: { title: 'Show running' }, preshow: { title: 'Pre-Show Announcements' }, between: { title: `Act ${act}` }, break: planned ? titles.get(id) : { title: loose ? 'Intermission' : 'Break' }, scene: titles.get(id) }[state];
   return { startedAt: run.startedAt, by: run.by || null, state, title: says.title, name: says.name || '', from: state === 'break' ? run.breakAt : state !== 'between' && state !== 'show' && open?.id === id ? open.from : null,
-    held: run.breakAt && state !== 'break' ? run.breakAt : null, back: timed ? run.breakEnds : null, next: next ? { ...titles.get(next.id), kind: next.kind } : null,
+    held: run.breakAt && state !== 'break' ? run.breakAt : null, back: timed ? run.breakEnds : null, mins: timed ? run.breakMins || null : null, next: next ? { ...titles.get(next.id), kind: next.kind } : null,
     usual: lengths.length ? Math.round(lengths.length % 2 ? lengths[m] : (lengths[m - 1] + lengths[m]) / 2) : null };
 }
+
+/** When the show itself began: its first scene, or START if the run has no pre-show. Null while the pre-show is on. */
+export function runBegan(run) {
+  if (!run) return null; const scenes = runEntries(run).filter((e) => e.kind === 'scene'), first = scenes.find((e) => e.id !== 'preshow');
+  return first ? first.at : scenes.length ? null : run.startedAt || null;
+}
+const HEX = /^#[0-9a-f]{6}$/i, hex = (c, d) => (typeof c === 'string' && HEX.test(c) ? c : d);
+/** Lines of text for the greenroom screen, with anything odd left out. */
+export const cleanLines = (list) => (Array.isArray(list) ? list : []).filter((l) => typeof l?.text === 'string' && l.text.trim()).slice(0, 8).map((l) => ({ h: [1, 2, 3].includes(l.h) ? l.h : 1, text: l.text.trim().slice(0, 200), color: hex(l.color, '#ffffff') }));
+/** The text on the greenroom screen, if any. It goes when the show starts: `run` is the latest one. */
+export function boardNow(show, run) { const b = show?.board, lines = cleanLines(b?.lines), began = runBegan(run); return !lines.length || (began && began >= (b.at || 0)) ? null : { id: String(b.id || ''), lines }; }
+export const boardLook = (show) => ({ start: hex(show?.boardLook?.start, '#1f8a57'), end: hex(show?.boardLook?.end, '#7a45c4') });
+/** Black or white, whichever is easier to read on a colour. */
+export const inkOn = (c) => { const [r, g, b] = [1, 3, 5].map((i) => { const v = parseInt(c.slice(i, i + 2), 16) / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18 ? '#101216' : '#ffffff'; };
 
 /** Index of the next step to call. `at` is the last cue called, kept with its place so the answer
     survives cues being added, moved or deleted during a run. */
