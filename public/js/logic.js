@@ -228,17 +228,26 @@ export function showNow(run, past, steps) {
     usual: lengths.length ? Math.round(lengths.length % 2 ? lengths[m] : (lengths[m - 1] + lengths[m]) / 2) : null };
 }
 
-/** When the show itself began: its first scene, or START if the run has no pre-show. Null while the pre-show is on. */
-export function runBegan(run) {
-  if (!run) return null; const scenes = runEntries(run).filter((e) => e.kind === 'scene'), first = scenes.find((e) => e.id !== 'preshow');
-  return first ? first.at : scenes.length ? null : run.startedAt || null;
-}
+/** When the show began: START was pressed. */
+export const runBegan = (run) => run?.startedAt || null;
 const HEX = /^#[0-9a-f]{6}$/i, hex = (c, d) => (typeof c === 'string' && HEX.test(c) ? c : d);
 /** Lines of text for the greenroom screen, with anything odd left out. */
 export const cleanLines = (list) => (Array.isArray(list) ? list : []).filter((l) => typeof l?.text === 'string' && l.text.trim()).slice(0, 8).map((l) => ({ h: [1, 2, 3].includes(l.h) ? l.h : 1, text: l.text.trim().slice(0, 200), color: hex(l.color, '#ffffff') }));
 /** The text on the greenroom screen, if any. It goes when the show starts: `run` is the latest one. */
-export function boardNow(show, run) { const b = show?.board, lines = cleanLines(b?.lines), began = runBegan(run); return !lines.length || (began && began >= (b.at || 0)) ? null : { id: String(b.id || ''), lines }; }
-export const boardLook = (show) => ({ start: hex(show?.boardLook?.start, '#1f8a57'), end: hex(show?.boardLook?.end, '#7a45c4') });
+export function boardNow(show, run, now = 0) {
+  const b = show?.board, lines = cleanLines(b?.lines), began = runBegan(run), time = (v) => (Number.isFinite(v) ? v : null); if (!lines.length || (began && began >= (b.at || 0)) || (now && time(b.until) && now >= b.until)) return null;
+  return { id: String(b.id || ''), lines, at: time(b.at), until: time(b.until), timer: time(b.timer) };
+}
+/** Sounds made by the site, and what on the screen can have one. */
+export const SCREEN_SOUNDS = [['bell', 'Bell'], ['doorbell', 'Doorbell'], ['chime', 'Chime'], ['gong', 'Gong'], ['fanfare', 'Fanfare'], ['beeps', 'Beeps'], ['buzzer', 'Buzzer']];
+export const SCREEN_EVENTS = [['text', 'New text on the screen', 'doorbell'], ['start', 'The show starts', 'none'], ['rest', 'Intermission starts', 'none'], ['m15', '15 minutes left', 'chime'], ['m10', '10 minutes left', 'chime'], ['m5', '5 minutes left', 'chime'], ['m2', '2 minutes left', 'none'], ['places', 'Intermission time is up', 'none'], ['timer', 'A countdown under your text ends', 'chime'], ['end', 'The show ends', 'none']];
+/** How the greenroom screen is set up, with anything odd left out. */
+export function screenLook(show) {
+  const s = show?.screen || {}, words = (v, d) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 60) : d);
+  return { start: hex(show?.boardLook?.start, '#1f8a57'), end: hex(show?.boardLook?.end, '#7a45c4'), startText: words(s.startText, 'The Show Has Started'), endText: words(s.endText, 'The Show Has Ended'), secs: [3, 5, 10, 15].includes(s.secs) ? s.secs : 3,
+    by: s.by !== false, run: s.run !== false, next: s.next !== false, volume: Number.isFinite(s.volume) ? Math.min(100, Math.max(0, Math.round(s.volume))) : 100,
+    sounds: Object.fromEntries(SCREEN_EVENTS.map(([k, , usual]) => [k, /^[\w-]{1,40}$/.test(s.sounds?.[k] || '') ? s.sounds[k] : usual])) };
+}
 /** Black or white, whichever is easier to read on a colour. */
 export const inkOn = (c) => { const [r, g, b] = [1, 3, 5].map((i) => { const v = parseInt(c.slice(i, i + 2), 16) / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18 ? '#101216' : '#ffffff'; };
 

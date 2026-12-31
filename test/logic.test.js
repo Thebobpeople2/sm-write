@@ -210,7 +210,7 @@ test('show details: act, scene, next and the usual length', () => {
   // A break of a set length counts down, marked in the scenes or not.
   const b = L.showNow(run([[5, s('a')], [20, brk()]], { ...at('a', 0), breakAt: 20, breakEnds: 900, by: 'Olive' }), past, steps); assert.deepEqual([b.state, b.title, b.from, b.held, b.back, b.by], ['break', 'Break', 20, null, 900, 'Olive']);
   const loose = L.showNow(run([[5, s('a')], [20, brk()]], { ...at('a', 0), breakAt: 20 }), [], L.buildSteps([], sc.filter((x) => !x.break))); assert.deepEqual([loose.state, loose.title, loose.from], ['break', 'Intermission', 20], 'a show with no intermission marked');
-  assert.deepEqual([run([[1, s('preshow')]]), run([[1, s('preshow')], [9, s('a')]]), { startedAt: 7 }, undefined].map(L.runBegan), [null, 9, 7, null]);
+  assert.deepEqual([run([[1, s('preshow')]]), run([[1, s('preshow')], [9, s('a')]]), { startedAt: 7 }, undefined].map(L.runBegan), [null, null, 7, null]);
   assert.deepEqual(['#ffffff', '#ffe14d', '#1f2529', '#7a45c4'].map(L.inkOn), ['#101216', '#101216', '#ffffff', '#ffffff']);
   const says = (...names) => [...L.sceneTitles(names.map((name, i) => ({ id: i, name, break: name === 'Intermission' }))).values()].map((x) => [x.title, x.name].join('|'));
   assert.deepEqual(says('River Bank', "A Boy's Bedroom", 'Intermission', 'Campus'), ['Act 1, Scene 1|River Bank', "Act 1, Scene 2|A Boy's Bedroom", 'Intermission|', 'Act 2, Scene 1|Campus']);

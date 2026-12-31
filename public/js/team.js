@@ -41,12 +41,23 @@ export function Team({ store, user, leave }) {
       <label class="check"><input type="checkbox" disabled=${fixed} checked=${target.owner} onChange=${(e) => { const on = e.target.checked; e.target.checked = target.owner; act(() => api('PUT', `/shows/${store.id}/members/${target.id}`, { role: on ? 'owner' : 'member' })); }} /><span>Owner<small>Can do everything, including managing the team and deleting the show.</small></span></label>
       ${!target.owner && !target.roles.length && html`<p class="hint">${target.name} has no role, so they can't see anything on this show. Choose one or more below.</p>`}
       <h3>Roles</h3>${roles.length ? roles.map((r) => html`<label class="check" key=${r.id}><input type="checkbox" checked=${target.roles.includes(r.id)} onChange=${(e) => { give(target, e.target.checked ? [...target.roles, r.id] : target.roles.filter((x) => x !== r.id)); }} /><span>${r.name}<small>${canWords(r.can)}</small></span></label>`) : html`<p class="hint">This show has no roles yet. Close this and choose Add a role.</p>`}
+      ${!fixed && html`<${PinBox} key=${target.id} person=${target} store=${store} onDone=${load} />`}
       <footer>${!fixed && html`<button class="danger-text" onClick=${() => remove(target)}>${target.id === user.id ? 'Leave show' : 'Remove from show'}</button>`}<button class="primary" onClick=${close}>Done</button></footer><//>`}
     ${open?.invite && html`<${Invite} store=${store} roles=${roles} onClose=${close} />`}
     ${open?.role && html`<${RoleBox} role=${open.role} onClose=${close} onSave=${async (v) => { if (await act(() => (open.role.id ? api('PUT', `/shows/${store.id}/roles/${open.role.id}`, v) : api('POST', `/shows/${store.id}/roles`, v)))) close(); }}
       onDelete=${open.role.id && (async () => { if (await ask({ title: `Delete the role ${open.role.name}?`, body: 'People who hold it stay on the show, but lose what this role let them see.', action: 'Delete role' }) && await act(() => api('DELETE', `/shows/${store.id}/roles/${open.role.id}`))) close(); })} />`}
     ${open?.templates && html`<${FromTemplates} have=${roles} admin=${user.isAdmin} onClose=${close} add=${async (ids) => { if (await act(() => api('POST', `/shows/${store.id}/roles/import`, { ids }))) { close(); toast(`${count(ids.length, 'role', 'roles')} added.`); } }} />`}
     ${who && html`<${PersonCard} id=${who} me=${user.id} onClose=${() => setWho(null)} />`}</div>`;
+}
+
+/** A number for the lock on the greenroom screen. It is kept scrambled, so it can be changed but not looked up. */
+function PinBox({ person, store, onDone }) {
+  const [pin, setPin] = useState(''), [said, setSaid] = useState(''), [busy, setBusy] = useState(false);
+  const send = async (v) => { if (busy) return; setBusy(true); try { await api('PUT', `/shows/${store.id}/members/${person.id}/pin`, { pin: v }); await onDone(); setSaid(v ? `Saved. ${person.name}'s number is ${v}. Tell them now, as it can't be shown again.` : 'Removed.'); setPin(''); } catch (e) { setSaid(e.status === 0 ? 'Not saved. This needs a connection.' : e.message); } setBusy(false); };
+  const any = () => { let n; do { n = crypto.getRandomValues(new Uint32Array(1))[0]; } while (n >= 4294000000); setPin(String(n % 1e6).padStart(6, '0')); };
+  return html`<h3>Greenroom screen password</h3><p class="hint">${person.pin ? 'They have one. Type a new number to change it.' : 'A number that opens the lock on the greenroom screen, with the Control Panel. It works there whatever their role. Six numbers or more is safest.'}</p>
+    <form class="add pin" onSubmit=${(e) => { e.preventDefault(); send(pin); }}><input aria-label="Number password" inputmode="numeric" autocomplete="off" pattern="[0-9]{4,8}" maxlength="8" placeholder="4 to 8 numbers" value=${pin} onInput=${(e) => { setPin(e.target.value.replace(/\D/g, '')); e.target.value = e.target.value.replace(/\D/g, ''); }} /><button type="button" onClick=${any}>Make one up</button><button class="primary" disabled=${busy || pin.length < 4}>Save number</button></form>
+    <p role="status">${said}</p>${person.pin && html`<button class="danger-text" disabled=${busy} onClick=${() => send(null)}>Remove number</button>`}`;
 }
 
 /** The two roles any show can use without making them first. */
@@ -80,7 +91,7 @@ function FromTemplates({ have, admin, add, onClose }) {
       <footer><button class="primary" disabled=${!picked.size} onClick=${() => add([...picked])}>${picked.size ? `Add ${count(picked.size, 'role', 'roles')}` : 'Add'}</button></footer>`)}<//>`;
 }
 
-const LINKS = { details: ['Show details', '#/details/', 'A screen for the greenroom. It shows the time, and while you are calling, the run time, act, scene and about how long until the next one. Put your own text on it from the Control Panel, on the Call tab.'], files: ['Files only', '#/files/', 'Opens the Files tab, to view and download. Items marked Team only stay hidden.'], script: ['Script only', '#/read/', 'Opens the script to read.'] };
+const LINKS = { details: ['Show details', '#/details/', 'A screen for the greenroom. It shows the time, and while you are calling, the run time, act, scene and about how long until the next one. Put your own text and sounds on it from the Control Panel, on the Call tab. The lock in its corner opens the Control Panel there, for people with a number password. Set those with Manage, above.'], files: ['Files only', '#/files/', 'Opens the Files tab, to view and download. Items marked Team only stay hidden.'], script: ['Script only', '#/read/', 'Opens the script to read.'] };
 /** Links for people without an account. Each shows its one thing and nothing else of the show. */
 export function ViewerLinks({ store, only }) {
   const [d, setD] = useState(null), [err, setErr] = useState(''), owner = store.role === 'owner';
@@ -128,7 +139,8 @@ export async function copyShow(records, suffix, files) {
   for (const [id, blob] of got) ids.set(id, await saveFile(store.id, blob, blob.type));
   store.mutate(records.map((r) => {
     if (r.type === 'day') { const { went, open, ...data } = r.data; return { id: r.id, type: 'day', patch: data }; }
-    if (r.type === 'show') { const { title, sm, todo, ...rest } = r.data; return { id: store.id, type: 'show', patch: { ...rest, planFile: ids.get(rest.planFile) || null, poster: ids.get(rest.poster) || null } }; }
+    if (r.type === 'show') { const { title, sm, todo, board, ...all } = r.data, rest = Object.fromEntries(Object.entries(all).filter(([k]) => !k.startsWith('snd:'))); // recorded sounds stay with the show they were made for
+      return { id: store.id, type: 'show', patch: { ...rest, planFile: ids.get(rest.planFile) || null, poster: ids.get(rest.poster) || null } }; }
     if (r.type === 'chart' && r.data.plan) return { id: r.id, type: 'chart', patch: { ...r.data, plan: ids.has(r.data.plan.file) ? { ...r.data.plan, file: ids.get(r.data.plan.file) } : null } };
     return { id: r.id, type: r.type, patch: r.type === 'script' || r.type === 'file' ? { ...r.data, fileId: ids.get(r.data.fileId) } : r.data };
   }), { undo: false });

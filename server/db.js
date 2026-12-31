@@ -94,6 +94,8 @@ create table if not exists push_subs (
   session_hash text not null references sessions(token_hash) on delete cascade,
   p256dh text not null, auth text not null, shows boolean not null default true);
 create index if not exists push_subs_user on push_subs (user_id);
+alter table members add column if not exists pin text;
+create unique index if not exists members_pin on members (show_id, pin);
 insert into site_settings select 'owner', id from users where is_admin order by created_at limit 1 on conflict do nothing;
 `;
 

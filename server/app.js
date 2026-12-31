@@ -3,9 +3,9 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hashPassword, checkPassword, newToken, hashToken, newId } from './auth.js';
-import { byOrder, jobDay, partOpen, wentOf, buildSteps, showNow, runBegan, boardNow, boardLook } from '../public/js/logic.js';
-import { EVERYTHING, NOTHING, readCan, readable, writable, showKey, scopeOf, changes, full } from '../public/js/access.js';
+import { hashPassword, checkPassword, newToken, hashToken, newId, hashPin } from './auth.js';
+import { byOrder, jobDay, partOpen, wentOf, buildSteps, showNow, runBegan, boardNow, screenLook } from '../public/js/logic.js';
+import { EVERYTHING, NOTHING, readCan, readable, writable, showKey, screenKey, scopeOf, changes, full } from '../public/js/access.js';
 import { BASIC, canOf, accessWord, everyone, showsOf, onShow, basicRole } from './access.js';
 import { reminders, stageManager } from './reminders.js';
 import { pushSender, goodAddress } from './push.js';
@@ -545,8 +545,9 @@ export function createApp(db, { sendPush } = {}) {
   api.get('/shows/:id/members', member(), async (req, res) => {
     const id = req.params.id, on = new Map((await everyone(db.q, id)).map((m) => [m.id, m])), sm = (await stageManager(db.q, id))?.id || null, top = await siteOwner();
     const all = req.owner || req.can.team > 0, names = all || req.can.todo > 1 || req.can.settings > 0; // writing lists means choosing people for them
+    const pins = req.owner && new Set((await db.q('select user_id from members where show_id=$1 and pin is not null', [id])).map((r) => r.user_id));
     const members = (await db.q('select id, name, email, profile from users where id = any($1::text[]) order by name', [[...on.keys()].filter((x) => names || x === req.user.id || x === sm)])).map((u) => {
-      const m = on.get(u.id); return { id: u.id, name: u.name, profile: u.profile, ...(all || u.id === req.user.id ? { email: u.email } : {}), owner: m.owner, site: u.id === top ? SITE_ROLES : [], roles: m.roles, todo: m.can.todo > 0 };
+      const m = on.get(u.id); return { id: u.id, name: u.name, profile: u.profile, ...(all || u.id === req.user.id ? { email: u.email } : {}), owner: m.owner, site: u.id === top ? SITE_ROLES : [], roles: m.roles, todo: m.can.todo > 0, ...(pins ? { pin: pins.has(u.id) } : {}) };
     });
     const held = new Set(names ? [] : req.roles);
     res.json({ sm, members, roles: (await db.q('select id, name, access, can from show_roles where show_id=$1 order by name', [id])).filter((r) => names || held.has(r.id)).map((r) => ({ ...r, can: canOf(r) })) });
@@ -611,6 +612,13 @@ export function createApp(db, { sendPush } = {}) {
   api.delete('/shows/:id/members/:uid', member(), async (req, res) => {
     need(req.owner || req.params.uid === req.user.id, 403, 'Only an owner can remove people.'); await notOwner(req, req.params.uid);
     await changeMember(req.params.id, req.params.uid, null);
+    res.json({ ok: true });
+  });
+  /* A number password lets someone open the Control Panel on the greenroom screen, and says who they are there. */
+  api.put('/shows/:id/members/:uid/pin', member('owner'), async (req, res) => {
+    const { id, uid } = req.params, pin = req.body?.pin ?? null; await notOwner(req, uid); need(pin === null || typeof pin === 'string' && /^\d{4,8}$/.test(pin), 400, 'Use 4 to 8 numbers.');
+    const hash = pin && await hashPin(id, pin); need(!hash || !(await db.q('select 1 from members where show_id=$1 and pin=$2 and user_id<>$3', [id, hash, uid])).length, 409, 'Someone else on this show has that number. Choose another.');
+    try { need((await db.q('update members set pin=$3 where show_id=$1 and user_id=$2 returning user_id', [id, uid, hash])).length, 404, 'They are no longer on this show.'); } catch (e) { if (e.code === '23505') throw new Fail(409, 'Someone else on this show has that number. Choose another.'); throw e; }
     res.json({ ok: true });
   });
   api.post('/shows/:id/invites', member('owner'), async (req, res) => {
@@ -722,6 +730,7 @@ export function createApp(db, { sendPush } = {}) {
             on conflict (show_id,id) do update set data = records.data || excluded.data,
             deleted = coalesce($7::boolean, records.deleted), rev = excluded.rev`,
           [showId, o.id, o.type, JSON.stringify(o.patch), o.deleted === true, rev, typeof o.deleted === 'boolean' ? o.deleted : null]);
+          if (o.type === 'show') await dropSounds(q, showId, o.patch);
           if (o.type === 'show' && typeof o.patch.title === 'string' && o.patch.title.trim())
             await q('update shows set title=$2 where id=$1', [showId, o.patch.title.trim().slice(0, 120)]);
         }
@@ -902,15 +911,69 @@ export function createApp(db, { sendPush } = {}) {
     kept.show = s.id; details.set(token, kept); // from here on, a change to the show throws this answer away
     const runs = (await db.q("select data from records where show_id=$1 and type='run' and not deleted order by coalesce((data->>'startedAt')::numeric, 0) desc limit 16", [s.id])).map((r) => r.data), run = runs.find((r) => !r.endedAt && r.startedAt);
     const [{ title }] = await db.q('select title from shows where id=$1', [s.id]), show = (await db.q("select data from records where show_id=$1 and id=$1 and type='show'", [s.id]))[0]?.data, last = run || runs[0], began = runBegan(last);
-    const about = { title, board: boardNow(show, last), look: boardLook(show), began: began && { at: began, run: last.startedAt }, ended: (began && last.endedAt) || null }; if (!run) return { ...about, on: null };
+    const about = { title, board: boardNow(show, last), look: screenLook(show), sounds: Object.keys(show || {}).filter((k) => k.startsWith('snd:') && show[k]).map((k) => k.slice(4)), began: began && { at: began, run: last.startedAt }, ended: (began && last.endedAt) || null }; if (!run) return { ...about, on: null };
     const rows = (await db.q("select id, type, data from records where show_id=$1 and not deleted and type in ('cue','scene')", [s.id])).map((r) => ({ ...r.data, id: r.id, type: r.type }));
     return { ...about, on: showNow(run, runs.filter((r) => r.endedAt).slice(0, 10), buildSteps(rows.filter((r) => r.type === 'cue'), rows.filter((r) => r.type === 'scene'))) };
   }
   api.get('/public-details/:token', async (req, res) => {
     const { token } = req.params; let kept = details.get(token);
     if (!kept) { kept = {}; kept.answer = findDetails(token, kept).catch((e) => { if (details.get(token) === kept) details.delete(token); throw e; }); }
-    res.json({ ...(await kept.answer), now: Date.now() });
+    const answer = await kept.answer, now = Date.now(), rang = rings.get(kept.show);
+    if (ID.test(req.query.screen || '')) { const on = screens.get(kept.show) || new Map(); if (on.size < 50 || on.has(req.query.screen)) on.set(req.query.screen, { at: now, loud: req.query.loud === '1' }); screens.set(kept.show, on); }
+    res.json({ ...answer, ...(rang && now - rang.at < 12e3 ? { ring: { id: rang.id, sound: rang.sound } } : {}), now });
   });
+
+  /* ----- the Control Panel ----- */
+  // Which screens are open and what was last rung on them. Kept in memory: a screen says so again every few seconds, and an old ring is of no use.
+  const rings = new Map(), screens = new Map();
+  const screensOf = (showId) => { const on = screens.get(showId), now = Date.now(); for (const [id, x] of on || []) if (now - x.at > 10e3) on.delete(id); return { on: on?.size || 0, loud: [...(on?.values() || [])].filter((x) => x.loud).length }; };
+  const ring = (showId, sound) => { need(/^[\w-]{1,40}$/.test(sound || ''), 400, 'Choose a sound.'); rings.set(showId, { id: newId(), at: Date.now(), sound }); return screensOf(showId); };
+  const soundFile = (sid) => 'snd-' + sid;
+  async function dropSounds(q, showId, patch) { for (const [k, v] of Object.entries(patch)) if (k.startsWith('snd:') && v === null) await q('delete from files where show_id=$1 and id=$2', [showId, soundFile(k.slice(4))]); }
+  async function putSound(req, res, showId) {
+    const b = req.body, sid = req.params.sid; need(/^[\w-]{1,40}$/.test(sid) && Buffer.isBuffer(b) && b.length > 44 && b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WAVE', 400, "That isn't a sound this can keep.");
+    need((await db.q("select count(*)::int n from files where show_id=$1 and id like 'snd-%'", [showId]))[0].n < 30, 400, 'This show has 30 sounds already. Delete one first.');
+    await db.q('insert into files values ($1,$2,$3,$4) on conflict do nothing', [showId, soundFile(sid), 'audio/wav', b]); res.json({ ok: true });
+  }
+  const getSound = async (req, res, showId) => { need(/^[\w-]{1,40}$/.test(req.params.sid), 404, 'That sound was removed.'); await sendFile(req, res, showId, soundFile(req.params.sid), 'sound.wav', true); };
+  const wav = express.raw({ type: () => true, limit: '1mb' });
+  api.get('/shows/:id/screens', member('call', 2), (req, res) => { res.json(screensOf(req.params.id)); });
+  api.post('/shows/:id/ring', member('call', 2), (req, res) => { throttle('ring|' + req.user.id, 200); res.json(ring(req.params.id, req.body?.sound)); });
+  api.put('/shows/:id/sounds/:sid', member('call', 2), wav, (req, res) => putSound(req, res, req.params.id));
+  api.get('/shows/:id/sounds/:sid', member('call'), (req, res) => getSound(req, res, req.params.id));
+
+  // On the screen itself there is no account. A number password opens it for one person, for as long as they keep using it.
+  const signedIn = new Map(), AWAY = 5 * 60e3;
+  const screenShow = async (token) => { const [s] = await db.q('select id from shows where details_token=$1', [token]); need(s, 404, 'This link was turned off or replaced. Ask your stage manager for the new one.'); return s.id; };
+  async function onScreen(req, key) {
+    const showId = await screenShow(req.params.token), now = Date.now(), x = signedIn.get(String(key || '')); for (const [k, v] of signedIn) if (now - v.at > AWAY) signedIn.delete(k);
+    // Taking away their number, their place on the show or their account ends it at once.
+    const [m] = x && x.showId === showId && now - x.at <= AWAY ? await db.q('select u.name from members m join users u on u.id=m.user_id where m.show_id=$1 and m.user_id=$2 and m.pin=$3 and not u.suspended', [showId, x.uid, x.pin]) : [];
+    if (!m) signedIn.delete(String(key || '')); need(m, 401, 'The screen is locked.'); x.at = now; return showId;
+  }
+  api.post('/public-details/:token/unlock', async (req, res) => {
+    const showId = await screenShow(req.params.token), mine = `pin|${req.ip}|${showId}`, pin = String(req.body?.pin || ''); throttle(mine); throttle('pin|' + showId, 25); // guesses from everywhere count together too
+    need((await db.q('select 1 from members where show_id=$1 and pin is not null limit 1', [showId])).length, 403, 'Nobody has a number password yet. An owner sets them from Team, Manage.');
+    const hash = /^\d{4,8}$/.test(pin) && await hashPin(showId, pin), [m] = hash ? await db.q('select u.id, u.name from members m join users u on u.id=m.user_id where m.show_id=$1 and m.pin=$2 and not u.suspended', [showId, hash]) : [];
+    need(m, 403, "That number isn't right."); attempts.delete(mine); const key = newToken(); signedIn.set(key, { showId, uid: m.id, pin: hash, at: Date.now() }); res.json({ key, name: m.name });
+  });
+  api.post('/public-details/:token/lock', (req, res) => { signedIn.delete(String(req.body?.key || '')); res.json({ ok: true }); });
+  api.post('/public-details/:token/panel', async (req, res) => {
+    const showId = await onScreen(req, req.body?.key), { patch } = req.body;
+    if (patch !== undefined) {
+      need(patch && typeof patch === 'object' && !Array.isArray(patch) && Object.keys(patch).length && Object.keys(patch).every(screenKey) && JSON.stringify(patch).length < 20_000, 400, "That can't be changed from here.");
+      await db.tx(async (q) => {
+        await q('select 1 from shows where id=$1 for update', [showId]); const [{ rev }] = await q('update shows set rev=rev+1 where id=$1 returning rev', [showId]);
+        await q("insert into records (show_id,id,type,data,deleted,rev) values ($1,$1,'show',$2::text::jsonb,false,$3) on conflict (show_id,id) do update set data = records.data || excluded.data, rev = excluded.rev", [showId, JSON.stringify(patch), rev]); await dropSounds(q, showId, patch);
+      });
+      staleDetails(showId);
+    }
+    const [show] = await db.q("select data from records where show_id=$1 and id=$1 and type='show'", [showId]), [run] = await db.q("select data->'startedAt' as began from records where show_id=$1 and type='run' and not deleted order by coalesce((data->>'startedAt')::numeric, 0) desc limit 1", [showId]);
+    res.json({ show: Object.fromEntries(Object.entries(show?.data || {}).filter(([k]) => screenKey(k))), run: run ? { startedAt: run.began } : null, screens: screensOf(showId) });
+  });
+  api.post('/public-details/:token/ring', async (req, res) => { const showId = await onScreen(req, req.body?.key); throttle('ring|' + showId, 300); res.json(ring(showId, req.body?.sound)); });
+  api.put('/public-details/:token/sound/:sid', wav, async (req, res) => putSound(req, res, await onScreen(req, req.query.key)));
+  api.get('/public-details/:token/sound/:sid', async (req, res) => getSound(req, res, await screenShow(req.params.token)));
   const shared = async (token) => {
     const [s] = await db.q('select id, title from shows where share_token=$1', [token]);
     need(s, 404, 'This link was turned off or replaced. Ask your stage manager for the new one.');
