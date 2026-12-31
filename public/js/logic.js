@@ -245,7 +245,7 @@ export const SCREEN_EVENTS = [['text', 'New text on the screen', 'doorbell'], ['
 export function screenLook(show) {
   const s = show?.screen || {}, words = (v, d) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 60) : d);
   return { start: hex(show?.boardLook?.start, '#1f8a57'), end: hex(show?.boardLook?.end, '#7a45c4'), startText: words(s.startText, 'The Show Has Started'), endText: words(s.endText, 'The Show Has Ended'), secs: [3, 5, 10, 15].includes(s.secs) ? s.secs : 3,
-    by: s.by !== false, run: s.run !== false, next: s.next !== false, volume: Number.isFinite(s.volume) ? Math.min(100, Math.max(0, Math.round(s.volume))) : 100,
+    mute: s.mute === true, by: s.by !== false, run: s.run !== false, next: s.next !== false, volume: Number.isFinite(s.volume) ? Math.min(100, Math.max(0, Math.round(s.volume))) : 100,
     sounds: Object.fromEntries(SCREEN_EVENTS.map(([k, , usual]) => [k, /^[\w-]{1,40}$/.test(s.sounds?.[k] || '') ? s.sounds[k] : usual])) };
 }
 /** Black or white, whichever is easier to read on a colour. */

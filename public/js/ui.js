@@ -34,10 +34,20 @@ export function Field({ label, value, onSave, onDraft, area, type = 'text', disa
 export const NumField = ({ onSave, min = -Infinity, max = Infinity, ...p }) => html`<${Field} ...${p} type="number" step="any"
   onSave=${(v) => { const n = parseFloat(v); if (Number.isFinite(n)) onSave(Math.min(max, Math.max(min, n))); }} />`;
 
-export function Modal({ title, onClose, children, wide, preview }) {
+// Drawing a page again blanks every choice in every dropdown and fills it in again, even when nothing changed. On a Mac or a phone that shuts a menu someone has open, so here only a real change gets through.
+{
+  const blanked = new WeakMap(), only = (P, same) => { const d = Object.getOwnPropertyDescriptor(P, 'value'); Object.defineProperty(P, 'value', { ...d, set(v) { if (!same(this, String(v), d.get.call(this))) d.set.call(this, v); } }); };
+  only(HTMLSelectElement.prototype, (e, v, was) => v === was);
+  only(HTMLOptionElement.prototype, (e, v, was) => {
+    if (!e.hasAttribute('value')) return false; if (v === was) return true; if (v !== '') return false;
+    const n = (blanked.get(e) || 0) + 1; if (n === 1) queueMicrotask(() => blanked.delete(e));
+    blanked.set(e, n); return n <= e.childNodes.length; // it is blanked once for each piece of text in it; a choice that really becomes empty is set once more
+  });
+}
+export function Modal({ title, label, onClose, children, wide, preview }) {
   const ref = useRef();
   useEffect(() => { ref.current.showModal(); }, []);
-  return html`<dialog ref=${ref} class=${preview ? 'big-view' : wide ? 'wide' : ''} onClose=${onClose} onClick=${(e) => { if (e.target === ref.current) ref.current.close(); }}>
+  return html`<dialog ref=${ref} aria-label=${label} class=${preview ? 'big-view' : wide ? 'wide' : ''} onClose=${onClose} onClick=${(e) => { if (e.target === ref.current) ref.current.close(); }}>
     <div class="modal"><header><h2>${title}</h2><button class="ghost" aria-label="Close" onClick=${() => ref.current.close()}>✕</button></header>${children}</div></dialog>`;
 }
 export function ask({ title, body, action, danger = true }) {

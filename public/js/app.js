@@ -13,6 +13,7 @@ import { AdminPage, DEFAULT_HOLD } from './admin.js';
 import { renewPush, stopPush } from './notify.js';
 import { PublicScript } from './readscript.js';
 import { PublicDetails } from './details.js';
+import { PhonePanel } from './lock.js';
 import { ChatLink, ChatPage, resetChat } from './chat.js';
 import { PrintDialog } from './print.js';
 import { sampleOps } from './sample.js';
@@ -204,10 +205,11 @@ function App() {
   return html`<${Home} user=${st.user} signedOut=${st.signedOut} signIn=${signIn} onOut=${() => setSt((s) => ({ ...s, signedOut: true }))} />`;
 }
 // The cast page needs no account, no local database and no offline copy of the app.
-const isPublic = () => /^#\/(files|read|details)\//.test(location.hash);
+const isPublic = () => /^#\/(files|read|details|control)\//.test(location.hash);
 function Root() {
   const r = useRoute();
   if (r[0] === 'read' && r[1]) return html`<${PublicScript} key=${r[1]} token=${r[1]} />`;
+  if (r[0] === 'control' && r[1]) return html`<${PhonePanel} key=${r[1]} token=${r[1]} />`;
   if (r[0] === 'details' && r[1]) return html`<${PublicDetails} key=${r[1]} token=${r[1]} />`;
   return r[0] === 'files' && r[1] ? html`<${PublicFiles} key=${r[1]} token=${r[1]} />` : html`<${App} />`;
 }

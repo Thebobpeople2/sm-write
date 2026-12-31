@@ -943,19 +943,19 @@ export function createApp(db, { sendPush } = {}) {
   api.get('/shows/:id/sounds/:sid', member('call'), (req, res) => getSound(req, res, req.params.id));
 
   // On the screen itself there is no account. A number password opens it for one person, for as long as they keep using it.
-  const signedIn = new Map(), AWAY = 5 * 60e3;
+  const signedIn = new Map(), AWAY = 5 * 60e3, PHONE = 12 * 3600e3; // the screen is in a shared room, a phone is someone's own
   const screenShow = async (token) => { const [s] = await db.q('select id from shows where details_token=$1', [token]); need(s, 404, 'This link was turned off or replaced. Ask your stage manager for the new one.'); return s.id; };
   async function onScreen(req, key) {
-    const showId = await screenShow(req.params.token), now = Date.now(), x = signedIn.get(String(key || '')); for (const [k, v] of signedIn) if (now - v.at > AWAY) signedIn.delete(k);
+    const showId = await screenShow(req.params.token), now = Date.now(), x = signedIn.get(String(key || '')); for (const [k, v] of signedIn) if (now - v.at > v.stay) signedIn.delete(k);
     // Taking away their number, their place on the show or their account ends it at once.
-    const [m] = x && x.showId === showId && now - x.at <= AWAY ? await db.q('select u.name from members m join users u on u.id=m.user_id where m.show_id=$1 and m.user_id=$2 and m.pin=$3 and not u.suspended', [showId, x.uid, x.pin]) : [];
-    if (!m) signedIn.delete(String(key || '')); need(m, 401, 'The screen is locked.'); x.at = now; return showId;
+    const [m] = x && x.showId === showId && now - x.at <= x.stay ? await db.q('select u.name from members m join users u on u.id=m.user_id where m.show_id=$1 and m.user_id=$2 and m.pin=$3 and not u.suspended', [showId, x.uid, x.pin]) : [];
+    if (!m) signedIn.delete(String(key || '')); need(m, 401, 'The screen is locked.'); x.at = now; req.onScreen = m.name; return showId;
   }
   api.post('/public-details/:token/unlock', async (req, res) => {
     const showId = await screenShow(req.params.token), mine = `pin|${req.ip}|${showId}`, pin = String(req.body?.pin || ''); throttle(mine); throttle('pin|' + showId, 25); // guesses from everywhere count together too
     need((await db.q('select 1 from members where show_id=$1 and pin is not null limit 1', [showId])).length, 403, 'Nobody has a number password yet. An owner sets them from Team, Manage.');
     const hash = /^\d{4,8}$/.test(pin) && await hashPin(showId, pin), [m] = hash ? await db.q('select u.id, u.name from members m join users u on u.id=m.user_id where m.show_id=$1 and m.pin=$2 and not u.suspended', [showId, hash]) : [];
-    need(m, 403, "That number isn't right."); attempts.delete(mine); const key = newToken(); signedIn.set(key, { showId, uid: m.id, pin: hash, at: Date.now() }); res.json({ key, name: m.name });
+    need(m, 403, "That number isn't right."); attempts.delete(mine); const key = newToken(); signedIn.set(key, { showId, uid: m.id, pin: hash, at: Date.now(), stay: req.body.phone === true ? PHONE : AWAY }); res.json({ key, name: m.name });
   });
   api.post('/public-details/:token/lock', (req, res) => { signedIn.delete(String(req.body?.key || '')); res.json({ ok: true }); });
   api.post('/public-details/:token/panel', async (req, res) => {
@@ -969,7 +969,7 @@ export function createApp(db, { sendPush } = {}) {
       staleDetails(showId);
     }
     const [show] = await db.q("select data from records where show_id=$1 and id=$1 and type='show'", [showId]), [run] = await db.q("select data->'startedAt' as began from records where show_id=$1 and type='run' and not deleted order by coalesce((data->>'startedAt')::numeric, 0) desc limit 1", [showId]);
-    res.json({ show: Object.fromEntries(Object.entries(show?.data || {}).filter(([k]) => screenKey(k))), run: run ? { startedAt: run.began } : null, screens: screensOf(showId) });
+    res.json({ show: Object.fromEntries(Object.entries(show?.data || {}).filter(([k]) => screenKey(k))), run: run ? { startedAt: run.began } : null, screens: screensOf(showId), name: req.onScreen });
   });
   api.post('/public-details/:token/ring', async (req, res) => { const showId = await onScreen(req, req.body?.key); throttle('ring|' + showId, 300); res.json(ring(showId, req.body?.sound)); });
   api.put('/public-details/:token/sound/:sid', wav, async (req, res) => putSound(req, res, await onScreen(req, req.query.key)));

@@ -21,8 +21,8 @@ function Notice({ board, at }) {
   return html`<section class="notice" ref=${box} role="status"><${BoardLines} lines=${board.lines}  />${board.timer && html`<b class="count" role="timer">${mmss(Math.max(0, Math.ceil((board.timer - at) / 1000)))}</b>`}</section>`;
 }
 export function PublicDetails({ token }) {
-  const [d, setD] = useState(null), [gone, setGone] = useState(''), [, tick] = useState(0), seen = useRef(0), off = useRef(0), was = useRef({ board: undefined }), [splash, setSplash] = useState(null), [quiet, setQuiet] = useState(() => { try { return localStorage.getItem('pc-screen-quiet') === '1'; } catch { return false; } }), mute = useRef(), me = useRef(uid()), look = useRef(); mute.current = quiet;
-  const getSound = (id) => api('GET', `/public-details/${encodeURIComponent(token)}/sound/${id}`, null, { raw: true }), sound = (what, id = look.current?.sounds[what]) => { if (!mute.current) play(id, look.current?.volume, getSound); };
+  const [d, setD] = useState(null), [gone, setGone] = useState(''), [, tick] = useState(0), seen = useRef(0), off = useRef(0), was = useRef({ board: undefined }), [splash, setSplash] = useState(null), me = useRef(uid()), look = useRef();
+  const getSound = (id) => api('GET', `/public-details/${encodeURIComponent(token)}/sound/${id}`, null, { raw: true }), sound = (what, id = look.current?.sounds[what]) => { if (!look.current?.mute) play(id, look.current?.volume, getSound); };
   useEffect(() => {
     let live = true, t;
     /** The show has just started or ended: the screen fades to a colour, and what is under it changes once it is covered. */
@@ -38,7 +38,7 @@ export function PublicDetails({ token }) {
     };
     const load = async () => {
       let wait = 2000;
-      try { const r = await api('GET', '/public-details/' + encodeURIComponent(token) + `?screen=${me.current}&loud=${!mute.current && audible() ? 1 : 0}`); if (!live) return; seen.current = Date.now(); off.current = r.now - Date.now(); show(r); setGone(''); document.title = `${r.title} show details`; }
+      try { const r = await api('GET', '/public-details/' + encodeURIComponent(token) + `?screen=${me.current}&loud=${audible() ? 1 : 0}`); if (!live) return; seen.current = Date.now(); off.current = r.now - Date.now(); show(r); setGone(''); document.title = `${r.title} show details`; }
       catch (e) { if (!live) return; if (e.status === 404) { setGone(e.message); setD(null); wait = 60e3; } }
       if (live) t = setTimeout(load, wait);
     };
@@ -59,7 +59,6 @@ export function PublicDetails({ token }) {
   const board = d?.board && !(d.board.until && at >= d.board.until) ? d.board : null, over = on?.state === 'break' && !(d.board?.at > on.from), up = !!board?.timer && at >= board.timer, rest = on?.state === 'break' && (!board || over); // text from before intermission waits until it is over
   useEffect(() => { if (up && b.timing === board.id) sound('timer'); b.timing = board?.timer && !up ? board.id : null; }, [board?.id, up]);
   const hm = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }), show = d?.look || {};
-  const setSound = (q) => { setQuiet(q); mute.current = q; try { localStorage.setItem('pc-screen-quiet', q ? '1' : '0'); } catch { /* only for now */ } };
   return html`<main class=${'greenroom' + (rest ? ' resting' : board ? ' noted' : on ? ' on' : '')}>
     ${on?.by && show.by && !rest && html`<header>Called by ${on.by}</header>`}
     ${board && !rest ? html`<section class=${'strip' + (on ? '' : ' alone')}><div><span>Time</span><b>${hm(now)}</b></div>${on && html`${show.run && html`<div><span>Run time</span><b>${clock(at - on.startedAt)}</b></div>`}<div><span>${back != null ? `Places at ${hm(on.back - off.current)}` : 'Now'}</span><b>${on.title}${back != null ? ` ${mmss(Math.max(0, Math.ceil(back / 1000)))}` : ''}</b></div>`}</section><${Notice} key=${board.id} board=${board} at=${at} />`
@@ -69,5 +68,5 @@ export function PublicDetails({ token }) {
       <section class="part"><div class="now"><h1>${on.title}</h1>${on.name && html`<h2>${on.name}</h2>`}${went != null && html`<p>${clock(went)} so far</p>`}</div>
       ${show.next && html`<div class="up-next"><span>${on.next ? 'Next' : 'Then'}</span><h2>${on.next ? on.next.title : 'End of the show'}</h2>${on.next?.name && html`<h3>${on.next.name}</h3>`}<p>${on.held ? 'On hold' : on.state === 'between' ? 'any moment' : left == null ? 'No estimate yet' : roughly(left)}</p></div>`}</section>`}
     ${lost && html`<p class="lost" role="status">Not connected. Last update ${new Date(seen.current).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.</p>`}
-    ${splash && html`<div class="splash" key=${splash.key} role="status" style=${{ background: splash.color, color: inkOn(splash.color), '--stay': splash.secs + 's' }}><b>${splash.text}</b></div>`}</main><${ScreenLock} token=${token} quiet=${quiet} setQuiet=${setSound} />`;
+    ${splash && html`<div class="splash" key=${splash.key} role="status" style=${{ background: splash.color, color: inkOn(splash.color), '--stay': splash.secs + 's' }}><b>${splash.text}</b></div>`}</main><${ScreenLock} token=${token} mute=${!!show.mute} />`;
 }

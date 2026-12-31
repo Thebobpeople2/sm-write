@@ -24,7 +24,7 @@ const kept = () => v.evaluate(() => new Promise((ok) => indexedDB.databases().th
 // List times and time left.
 await tab('Schedule'); await a.getByLabel('To-Do list starts').fill('04:00'); await a.getByLabel('To-Do list ends').fill('03:59'); await btn(a, 'Add day').click(); await a.locator('.days li').first().getByText(/4:00 AM to 3:59 AM/).waitFor(); await shot(a, 'r6-schedule'); await a.locator('.days .button').first().click();
 for (const [when, text] of [['Before the show', 'Sweep the stage'], ['Intermission', 'Set the table'], ['After the show', 'Lock up props']]) { const s = section(a, when); await s.getByLabel(/^New job/).fill(text); await btn(s, 'Add').click(); await s.getByText(text, { exact: true }).waitFor(); }
-await v.locator('.time-left b').waitFor({ timeout: 20000 }); const t1 = await v.locator('.time-left b').textContent(); assert.match(t1, /^\d+:\d\d:\d\d$/); await v.waitForFunction((t) => document.querySelector('.time-left b').textContent !== t, t1); await v.getByText('left, until 3:59 AM').waitFor(); step('a list has its own hours, and shows the time left');
+await v.locator('.time-left b').waitFor({ timeout: 20000 }); const t1 = await v.locator('.time-left b').textContent(); assert.match(t1, /^(\d+:)?\d\d?:\d\d$/); await v.waitForFunction((t) => document.querySelector('.time-left b').textContent !== t, t1); await v.getByText('left, until 3:59 AM').waitFor(); step('a list has its own hours, and shows the time left');
 
 // Held back until they happen, when the owner says so.
 assert.ok(await v.getByRole('checkbox', { name: /Lock up props/ }).isEnabled()); await tab('Details'); await a.getByLabel('Only let people tick jobs while they are happening').check(); await shot(a, 'r7-strict'); await saved(a);

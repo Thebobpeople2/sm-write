@@ -3,6 +3,7 @@ import { html, useState, useEffect, useRef, useLayoutEffect, Modal, ask, toast }
 import { api } from './store.js';
 import { AnyColor, ColorRow } from './look.js';
 import { uid, boardNow, screenLook, cleanLines, mmss, SCREEN_SOUNDS, SCREEN_EVENTS } from './logic.js';
+import { LinkBox } from './team.js';
 import { play, unlock, toWav, LONGEST } from './chimes.js';
 
 const HUES = [['White', '#ffffff'], ['Yellow', '#ffe14d'], ['Orange', '#ff9f43'], ['Red', '#ff6b61'], ['Green', '#5fdc8c'], ['Blue', '#6fc3ff'], ['Purple', '#c9a6ff']];
@@ -26,11 +27,13 @@ export function ControlPanel({ store, run }) {
 }
 
 /** `door` is how it reads and changes the show: `show, run, save, ring, putSound, getSound, screens`. `top` is a row of its own for the screen's version. */
-export function Panel({ door, top, onClose }) {
-  const [tab, setTab] = useState('text');
-  return html`<${Modal} wide title="Control Panel" onClose=${onClose}><div class="panel-box">${top}
-    <div class="seg" role="group" aria-label="Control Panel part">${[['text', 'Text'], ['sounds', 'Sounds'], ['look', 'Screen']].map(([k, l]) => html`<button aria-pressed=${tab === k} onClick=${() => setTab(k)}>${l}</button>`)}</div>
-    <div class="panel-part" hidden=${tab !== 'text'}><${TextPart} door=${door} /></div>${tab === 'sounds' && html`<${SoundPart} door=${door} />`}${tab === 'look' && html`<${LookPart} door=${door} />`}</div><//>`;
+export const Panel = ({ door, top, onClose }) => html`<${Modal} wide title="Control Panel" onClose=${onClose}><${Controls} door=${door} top=${top} /><//>`;
+export function Controls({ door, top }) {
+  const [tab, setTab] = useState('text'), { mute } = screenLook(door.show), says = screensSay(door.screens, mute);
+  return html`<div class="panel-box">${top}
+    <div class="sound-switch"><span>Screen sound${says && html`<small>${says}</small>`}</span><div class="seg" role="group" aria-label="Screen sound">${[['On', false], ['Off', true]].map(([l, m]) => html`<button aria-pressed=${mute === m} onClick=${() => door.save({ screen: { ...door.show.screen, mute: m } })}>${l}</button>`)}</div></div>
+    <div class="seg parts" role="group" aria-label="Control Panel part">${[['text', 'Text'], ['sounds', 'Sounds'], ['look', 'Screen']].map(([k, l]) => html`<button aria-pressed=${tab === k} onClick=${() => setTab(k)}>${l}</button>`)}</div>
+    <div class="panel-part" hidden=${tab !== 'text'}><${TextPart} door=${door} /></div>${tab === 'sounds' && html`<${SoundPart} door=${door} />`}${tab === 'look' && html`<${LookPart} door=${door} />`}</div>`;
 }
 
 /** One line, typed right where it will show. */
@@ -73,12 +76,13 @@ function TextPart({ door }) {
       <p class="hint">It also goes when START is pressed.</p></section>`;
 }
 
-const screensSay = (s) => (!s ? '' : !s.on ? 'No screen is open right now.' : `${s.on === 1 ? '1 screen is' : `${s.on} screens are`} open. ${s.loud === s.on ? 'Sound is on.' : s.loud ? `Sound is on for ${s.loud}.` : 'Its sound is off. Sign in on it with a number password to turn it on.'}`);
+const BLOCKED = 'the browser there is blocking it. Unlock the screen once to allow it.';
+const screensSay = (s, mute) => (!s ? '' : !s.on ? 'No screen is open right now.' : `${s.on === 1 ? '1 screen is' : `${s.on} screens are`} open. ${mute ? 'Sound is turned off.' : s.loud === s.on ? 'Sound is on.' : s.loud ? `Sound is on for ${s.loud}.` : `No sound yet: ${BLOCKED}`}`);
 function SoundPart({ door }) {
   const { show, save } = door, look = screenLook(show), mine = ownSounds(show), all = [...SCREEN_SOUNDS, ...mine.map((s) => [s.id, s.name])], [said, setSaid] = useState(''), [vol, setVol] = useState(null);
   const screen = (patch) => save({ screen: { ...show.screen, ...patch } }), here = async (id) => { await unlock(); play(id, look.volume || 100, door.getSound); };
-  const ring = async (id, name) => { setSaid('Sending…'); try { const r = await door.ring(id); setSaid(!r.on ? 'No screen is open, so nobody heard it.' : !r.loud ? "The screen got it, but its sound is off. Sign in on it with a number password to turn it on." : !look.volume ? 'The volume below is 0, so nobody heard it.' : `${name} is playing on the screen.`); } catch (e) { setSaid(e.status === 0 ? 'Not sent. This needs a connection.' : e.message); } };
-  return html`<section><h3>Play a sound on the screen</h3><p class="hint">${screensSay(door.screens) || 'One press plays it in the greenroom.'}</p><div class="quick-msgs sounds">${all.map(([id, name]) => html`<button key=${id} onClick=${() => ring(id, name)}>${name}</button>`)}</div><p role="status">${said}</p></section>
+  const ring = async (id, name) => { setSaid('Sending…'); try { const r = await door.ring(id); setSaid(!r.on ? 'No screen is open, so nobody heard it.' : look.mute ? 'Screen sound is off, so nobody heard it. Turn it on above.' : !r.loud ? `Nobody heard it: ${BLOCKED}` : !look.volume ? 'The volume below is 0, so nobody heard it.' : `${name} is playing on the screen.`); } catch (e) { setSaid(e.status === 0 ? 'Not sent. This needs a connection.' : e.message); } };
+  return html`<section><h3>Play a sound on the screen</h3><p class="hint">One press plays it in the greenroom.</p><div class="quick-msgs sounds">${all.map(([id, name]) => html`<button key=${id} onClick=${() => ring(id, name)}>${name}</button>`)}</div><p role="status">${said}</p></section>
     <${MakeSound} door=${door} count=${mine.length} here=${here} />
     ${mine.length > 0 && html`<section><h3>Your sounds</h3><ul class="preset-rows">${mine.map((s) => html`<li key=${s.id}><span>${s.name}</span><button aria-label=${`Listen to ${s.name}`} onClick=${() => here(s.id)}>Listen</button><button class="danger-text" aria-label=${`Delete ${s.name}`} onClick=${async () => { if (await ask({ title: `Delete ${s.name}?`, body: 'Anything set to use it plays a bell instead.', action: 'Delete' })) save({ ['snd:' + s.id]: null }); }}>Delete</button></li>`)}</ul></section>`}
     <section><h3>What plays when</h3>${SCREEN_EVENTS.map(([k, name]) => html`<div class="sound-row" key=${k}><label><span>${name}</span><select aria-label=${name} value=${all.some(([id]) => id === look.sounds[k]) ? look.sounds[k] : look.sounds[k] === 'none' ? 'none' : 'bell'} onChange=${(e) => { screen({ sounds: { ...show.screen?.sounds, [k]: e.target.value } }); if (e.target.value !== 'none') here(e.target.value); }}><option value="none">No sound</option>${all.map(([id, n]) => html`<option value=${id}>${n}</option>`)}</select></label><button aria-label=${`Listen: ${name}`} disabled=${look.sounds[k] === 'none'} onClick=${() => here(look.sounds[k])}>Listen</button></div>`)}
@@ -111,5 +115,6 @@ function LookPart({ door }) {
   return html`<section><h3>Start and end of the show</h3><p class="hint">The whole screen fades to these when you press START, and when the show ends.</p>${part('start', 'When the show starts')}${part('end', 'When the show ends')}
       <label class="field"><span>How long they stay</span><select value=${look.secs} onChange=${(e) => screen({ secs: Number(e.target.value) })}>${[3, 5, 10, 15].map((n) => html`<option value=${n}>${n} seconds</option>`)}</select></label></section>
     <section><h3>What it shows during the show</h3>${[['by', 'Who is calling'], ['run', 'Run time'], ['next', 'What is next']].map(([k, l]) => html`<label class="check" key=${k}><input type="checkbox" checked=${look[k]} onChange=${(e) => screen({ [k]: e.target.checked })} />${l}</label>`)}<p class="hint">Intermission always shows only the time left and when places is.</p></section>
-    ${door.undo && html`<section><h3>Opening this on the screen itself</h3><p class="hint">Press the lock in its top left corner and type a number password. An owner sets one for each person from Team, Manage.</p></section>`}`;
+    ${door.link && html`<section><h3>Control Panel for your phone</h3><${LinkBox} url=${`${location.origin}/#/control/${door.link}`} note="Open this on your phone and type your number password. An owner sets one for each person from Team, Manage." /></section>`}
+    ${door.undo && html`<section><h3>Opening this on the screen itself</h3><p class="hint">Press the lock in its top left corner and type your number password.</p></section>`}`;
 }
